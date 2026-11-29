@@ -1,0 +1,19 @@
+# secrets / personal data - never commit
+.env/
+.env
+.akd_profile/
+config.yaml
+*.pdf
+trades_log.csv
+reports/
+docs/tradecast_ui/
+tradecast_*.txt
+jab_wrapper.log
+*.png
+
+# generated / large
+.cache/
+data/
+__pycache__/
+*.pyc
+run_morning_brief.bat

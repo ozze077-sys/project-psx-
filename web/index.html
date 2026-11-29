@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PSX Assistant</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #16191d; --muted: #66707c; --line: #e3e6ea;
+    --buy: #0f8a4a; --buy-bg: #e3f5ea; --sell: #c42b2b; --sell-bg: #fbe6e6;
+    --hold: #6b7280; --hold-bg: #eef0f3; --accent: #2457d6; --warn-bg: #fff4d6; --warn: #8a5a00;
+    --c-close: #2457d6; --c-fast: #e08a00; --c-slow: #8b5cf6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --panel: #171b21; --text: #e7eaee; --muted: #929ba6; --line: #262c34;
+      --buy: #3ccf7f; --buy-bg: #12301f; --sell: #ff6b6b; --sell-bg: #3a1717;
+      --hold: #a2aab4; --hold-bg: #222831; --accent: #6b93ff; --warn-bg: #3a2e0f; --warn: #f2c14e;
+      --c-close: #6b93ff; --c-fast: #f2a93b; --c-slow: #a78bfa;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line);
+           padding: 12px 20px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; letter-spacing: -.01em; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--hold-bg); color: var(--muted); }
+  .pill.ok { background: var(--buy-bg); color: var(--buy); }
+  .pill.bad { background: var(--sell-bg); color: var(--sell); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .spacer { flex: 1; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.buy { background: var(--buy); color: #fff; border-color: var(--buy); }
+  button.sell { background: var(--sell); color: #fff; border-color: var(--sell); }
+  button:disabled { opacity: .5; cursor: default; }
+  label.toggle { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px; }
+  .summary { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; min-width: 110px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+          display: flex; flex-direction: column; gap: 10px; }
+  .card.loading { color: var(--muted); }
+  .top { display: flex; align-items: baseline; gap: 10px; }
+  .sym { font-weight: 700; font-size: 16px; }
+  .price { font-variant-numeric: tabular-nums; font-size: 16px; }
+  .badge { margin-left: auto; font-weight: 700; font-size: 12px; padding: 3px 10px; border-radius: 99px; }
+  .BUY { background: var(--buy-bg); color: var(--buy); }
+  .SELL { background: var(--sell-bg); color: var(--sell); }
+  .HOLD, .\? { background: var(--hold-bg); color: var(--hold); }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 12px; color: var(--muted); }
+  .metrics b { display: block; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
+  svg.chart { width: 100%; height: 90px; display: block; }
+  .legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 4px; }
+  ul.reasons { margin: 0; padding-left: 18px; font-size: 13px; }
+  .ai { border-top: 1px dashed var(--line); padding-top: 8px; font-size: 13px; }
+  .ai .head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; font-weight: 600; }
+  .ai .risks { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .alert { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+  .actions { display: flex; gap: 8px; margin-top: auto; }
+  .err { color: var(--sell); font-size: 13px; }
+  h2 { font-size: 15px; margin: 28px 0 10px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 10px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .tablewrap { overflow-x: auto; }
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text);
+           padding: 20px; width: min(420px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h3 { margin: 0 0 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+  .field input { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px;
+                 background: var(--bg); color: var(--text); }
+  .total { font-size: 15px; margin: 6px 0 12px; }
+  .note { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; justify-content: flex-end; }
+  #result { margin-top: 10px; font-size: 13px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .brief { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 8px; }
+  .brief-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .bgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+  .box h4 { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .box ul { margin: 4px 0 0; padding-left: 18px; }
+  .big { font-size: 18px; font-weight: 700; }
+  .RISK-ON, .BULLISH, .POSITIVE { background: var(--buy-bg); color: var(--buy); }
+  .RISK-OFF, .BEARISH, .NEGATIVE, .AVOID { background: var(--sell-bg); color: var(--sell); }
+  .NEUTRAL { background: var(--hold-bg); color: var(--hold); }
+  .secrow { display: flex; justify-content: space-between; gap: 8px; }
+  .secrow b { font-variant-numeric: tabular-nums; }
+  details summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+  details ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+  .news a { color: var(--text); text-decoration: none; } .news a:hover { color: var(--accent); }
+  .news li { margin-bottom: 4px; }
+  @media (max-width: 520px) {
+    header, main { padding-left: 16px; padding-right: 16px; }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>PSX Assistant</h1>
+  <div class="pills" id="pills"></div>
+  <div class="spacer"></div>
+  <label class="toggle"><input type="checkbox" id="useAi" checked> Gemini review</label>
+  <button class="primary" id="refresh">Refresh</button>
+</header>
+
+<main>
+  <section id="brief" class="brief">
+    <div class="brief-head">
+      <h2 style="margin:0">Today's plan</h2>
+      <span id="briefMeta" class="muted"></span>
+      <div class="spacer"></div>
+      <button id="runBrief">Run brief now</button>
+    </div>
+    <div id="briefBody" class="muted">Loading morning brief…</div>
+  </section>
+
+  <h2>Watchlist</h2>
+  <div class="summary">
+    <div class="stat"><b id="nBuy">–</b><span>Buy signals</span></div>
+    <div class="stat"><b id="nSell">–</b><span>Sell signals</span></div>
+    <div class="stat"><b id="nHold">–</b><span>Hold</span></div>
+    <div class="stat"><b id="nAlert">–</b><span>Price alerts</span></div>
+  </div>
+  <div class="grid" id="grid"></div>
+
+  <h2>Order log</h2>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Time</th><th>Side</th><th>Symbol</th><th>Qty</th><th>Price</th><th>Value</th><th>Status</th><th>Note</th></tr></thead>
+      <tbody id="log"><tr><td colspan="8" style="color:var(--muted)">No orders yet</td></tr></tbody>
+    </table>
+  </div>
+</main>
+
+<dialog id="dlg">
+  <h3 id="dlgTitle">Confirm order</h3>
+  <div class="field">Quantity <input id="fQty" type="number" min="1" step="1"></div>
+  <div class="field">Limit price (PKR) <input id="fPrice" type="number" min="0" step="0.01"></div>
+  <div class="total" id="fTotal"></div>
+  <div class="note" id="fNote"></div>
+  <div class="row">
+    <button id="cancel">Cancel</button>
+    <button id="confirm" class="primary">Place order</button>
+  </div>
+  <div id="result"></div>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmt = (n, d = 2) => n == null ? "–" : Number(n).toLocaleString("en-PK", { minimumFractionDigits: d, maximumFractionDigits: d });
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let CFG = null, RESULTS = {}, current = null;
+
+async function loadConfig() {
+  CFG = await (await fetch("/api/config")).json();
+  const p = [];
+  p.push(CFG.market_open ? `<span class="pill ok">Market open</span>` : `<span class="pill">Market closed</span>`);
+  p.push(CFG.risk.dry_run ? `<span class="pill warn">Test mode – orders not submitted</span>` : `<span class="pill bad">LIVE trading</span>`);
+  p.push(CFG.akd_ready ? `<span class="pill ok">AKD connected</span>` : `<span class="pill bad">AKD not set up</span>`);
+  p.push(`<span class="pill">Max order PKR ${fmt(CFG.risk.max_order_value_pkr, 0)}</span>`);
+  $("#pills").innerHTML = p.join("");
+}
+
+function chart(c) {
+  const all = [...c.close, ...c.fast, ...c.slow].filter(v => v != null);
+  const lo = Math.min(...all), hi = Math.max(...all), W = 300, H = 90, n = c.close.length;
+  const path = arr => arr.map((v, i) => v == null ? null : `${(i / (n - 1) * W).toFixed(1)},${(H - 4 - (v - lo) / (hi - lo || 1) * (H - 8)).toFixed(1)}`)
+    .reduce((acc, pt) => { if (!pt) { acc.gap = true; return acc; } acc.d += (acc.d && !acc.gap ? "L" : "M") + pt; acc.gap = false; return acc; }, { d: "", gap: true }).d;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
+      aria-label="Price ${c.dates[0]} to ${c.dates[n - 1]}">
+    <path d="${path(c.slow)}" fill="none" stroke="var(--c-slow)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+    <path d="${path(c.fast)}" fill="none" stroke="var(--c-fast)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+    <path d="${path(c.close)}" fill="none" stroke="var(--c-close)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+  </svg>
+  <div class="legend"><span><i style="background:var(--c-close)"></i>Close</span>
+    <span><i style="background:var(--c-fast)"></i>Fast SMA</span><span><i style="background:var(--c-slow)"></i>Slow SMA</span>
+    <span style="margin-left:auto">${c.dates[0]} → ${c.dates[n - 1]}</span></div>`;
+}
+
+function card(r) {
+  const ai = r.ai ? `<div class="ai"><div class="head">Gemini <span class="badge ${esc(r.ai.verdict)}" style="margin-left:0">${esc(r.ai.verdict)}</span>
+      <span style="color:var(--muted);font-weight:400">${r.ai.confidence ?? 0}% confident</span></div>
+      <div>${esc(r.ai.summary)}</div>
+      ${(r.ai.risks || []).length ? `<div class="risks">Risks: ${r.ai.risks.slice(0, 3).map(esc).join(" · ")}</div>` : ""}</div>` : "";
+  const pos = r.position ? `<div><span>Holding</span><b>${r.position.qty}${r.position.avg_cost ? " @ " + fmt(r.position.avg_cost) : ""}</b></div>
+      ${r.pnl_pct != null ? `<div><span>P/L</span><b style="color:var(${r.pnl_pct >= 0 ? "--buy" : "--sell"})">${r.pnl_pct > 0 ? "+" : ""}${fmt(r.pnl_pct)}%</b></div>` : ""}` : "";
+  return `<div class="top"><span class="sym">${esc(r.symbol)}</span><span class="price">PKR ${fmt(r.price)}</span>
+      <span class="badge ${r.action}">${r.action} ${r.score > 0 ? "+" : ""}${r.score}</span></div>
+    ${r.alerts.map(a => `<div class="alert">${esc(a)}</div>`).join("")}
+    <div class="metrics">
+      <div><span>P/E</span><b>${fmt(r.pe)}</b></div>
+      <div><span>RSI</span><b>${fmt(r.rsi, 0)}</b></div>
+      <div><span>YTD</span><b>${fmt(r.ytd_pct)}%</b></div>
+      <div><span>1Y</span><b>${fmt(r.change_1y_pct)}%</b></div>
+      ${pos}
+    </div>
+    ${chart(r.chart)}
+    <ul class="reasons">${r.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+    ${ai}
+    <div class="actions">
+      <button class="buy" data-side="BUY" data-sym="${esc(r.symbol)}">Buy</button>
+      <button class="sell" data-side="SELL" data-sym="${esc(r.symbol)}">Sell</button>
+    </div>`;
+}
+
+function updateSummary() {
+  const rs = Object.values(RESULTS);
+  $("#nBuy").textContent = rs.filter(r => r.action === "BUY").length;
+  $("#nSell").textContent = rs.filter(r => r.action === "SELL").length;
+  $("#nHold").textContent = rs.filter(r => r.action === "HOLD").length;
+  $("#nAlert").textContent = rs.reduce((n, r) => n + r.alerts.length, 0);
+}
+
+async function loadAll() {
+  $("#refresh").disabled = true;
+  RESULTS = {};
+  const grid = $("#grid");
+  grid.innerHTML = CFG.watchlist.map(s => `<div class="card loading" id="c-${s}"><div class="top"><span class="sym">${s}</span>
+      <span class="badge HOLD">loading…</span></div><div>Fetching prices${$("#useAi").checked ? " and Gemini review" : ""}…</div></div>`).join("");
+  const ai = $("#useAi").checked ? 1 : 0, queue = [...CFG.watchlist];
+  const worker = async () => {
+    while (queue.length) {
+      const s = queue.shift(), el = $(`#c-${s}`);
+      try {
+        const res = await fetch(`/api/analyze/${s}?ai=${ai}`), r = await res.json();
+        if (!res.ok) throw new Error(r.error);
+        RESULTS[s] = r; el.className = "card"; el.innerHTML = card(r); updateSummary();
+      } catch (e) {
+        el.className = "card"; el.innerHTML = `<div class="top"><span class="sym">${s}</span></div><div class="err">${esc(e.message)}</div>`;
+      }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  $("#refresh").disabled = false;
+}
+
+async function loadLog() {
+  const rows = await (await fetch("/api/log")).json();
+  if (!rows.length) return;
+  $("#log").innerHTML = rows.map(r => `<tr><td>${esc(r.time.replace("T", " "))}</td><td>${esc(r.side)}</td><td>${esc(r.symbol)}</td>
+    <td class="num">${esc(r.qty)}</td><td class="num">${fmt(r.price)}</td><td class="num">${fmt(r.value, 0)}</td>
+    <td><span class="badge ${r.status === "SUBMITTED" ? "BUY" : r.status === "BLOCKED" ? "SELL" : "HOLD"}" style="margin:0">${esc(r.status)}</span></td>
+    <td>${esc(r.note)}</td></tr>`).join("");
+}
+
+let BRIEF = null;
+function renderBrief(b) {
+  BRIEF = b;
+  if (!b || !b.plan) { $("#briefBody").innerHTML = `No brief yet. Press <b>Run brief now</b> (takes 1–3 minutes).`; return; }
+  const r = b.regime, v = b.ai_view || {}, k = r.kse100 || {};
+  $("#briefMeta").textContent = `Generated ${b.generated_at.replace("T", " ")} · data from session ${r.last_session}`;
+  const list = a => (a || []).map(x => `<li>${esc(x)}</li>`).join("");
+  const sec = s => `<div class="secrow"><span>${esc(s.name)}</span><b style="color:var(${s.ret_1m >= 0 ? "--buy" : "--sell"})">${s.ret_1m > 0 ? "+" : ""}${fmt(s.ret_1m, 1)}%</b></div>`;
+  const sv = (v.sector_views || []).map(x => `<li><span class="badge ${esc(x.view)}" style="margin:0 4px 0 0">${esc(x.view)}</span><b>${esc(x.sector)}</b> – ${esc(x.reason)}</li>`).join("");
+  const rows = b.plan.map(e => {
+    const order = e.action === "BUY" ? `${fmt(e.limit_price)} × ${e.qty}<div class="muted">stop ${fmt(e.stop_loss)} · target ${fmt(e.take_profit)}</div>`
+                : e.action === "SELL" ? `${fmt(e.limit_price)} × ${e.qty}` : "";
+    const btn = (e.action === "BUY" || e.action === "SELL") ? `<button class="${e.action.toLowerCase()}" data-plan="${esc(e.symbol)}">${e.action}</button>` : "";
+    return `<tr><td><span class="badge ${e.action}" style="margin:0">${e.action}</span></td>
+      <td><b>${esc(e.symbol)}</b><div class="muted">${esc(e.sector || "")}${e.source === "scan" ? " · market scan" : e.source === "holding" ? " · holding" : ""}</div></td>
+      <td class="num">${e.score > 0 ? "+" : ""}${e.score}</td><td class="num">${fmt(e.price)}</td><td class="num">${order}</td>
+      <td><details><summary>${e.reasons.length} reasons${e.insider_flags.length ? " · insider filing" : ""}</summary><ul>${list(e.reasons)}</ul>
+        ${e.insider_flags.map(a => `<div class="muted">Insider: <a href="${esc(a.pdf)}" target="_blank">${esc(a.title)}</a></div>`).join("")}</details></td>
+      <td>${btn}</td></tr>`;
+  }).join("");
+  $("#briefBody").innerHTML = `
+    <div class="bgrid">
+      <div class="box"><h4>Market mood</h4><div class="big"><span class="badge ${r.regime}" style="margin:0">${r.regime}</span>
+          ${k.current ? `<span style="font-size:14px;font-weight:400"> KSE-100 ${fmt(k.current, 0)} (${k.change_pct > 0 ? "+" : ""}${fmt(k.change_pct)}%)</span>` : ""}</div>
+        <ul>${list(r.reasons)}</ul>${b.cautious_mode ? `<div class="alert" style="margin-top:8px">Cautious mode: stricter buys, half-size orders</div>` : ""}</div>
+      <div class="box"><h4>Outlook & economy (Gemini)</h4>${v.market_outlook ? `<span class="badge ${esc(v.market_outlook)}" style="margin:0">${esc(v.market_outlook)}</span> ` : ""}${esc(v.outlook_reason || "Gemini unavailable")}
+        <p style="margin:8px 0 0">${esc(v.macro_summary || "")}</p>
+        <div class="muted" style="margin-top:6px">USD/PKR ${fmt(b.macro.usd_pkr)}${b.macro.usd_pkr_change_since ? ` (${b.macro.usd_pkr_change_since.change > 0 ? "+" : ""}${b.macro.usd_pkr_change_since.change} since ${b.macro.usd_pkr_change_since.date})` : ""}</div></div>
+      <div class="box"><h4>Risks & what to watch</h4><ul>${list(v.key_risks)}${list(v.watch_today)}</ul></div>
+      <div class="box"><h4>Strongest sectors (1M)</h4>${b.sectors.slice(0, 6).map(sec).join("")}
+        <h4 style="margin-top:10px">Weakest sectors</h4>${b.sectors.slice(-5).map(sec).join("")}</div>
+      ${sv ? `<div class="box"><h4>News impact on sectors</h4><ul style="padding-left:0;list-style:none">${sv}</ul></div>` : ""}
+      <div class="box news"><h4>Headlines</h4><ul>${b.headlines.slice(0, 8).map(h => `<li><a href="${esc(h.link)}" target="_blank">${esc(h.title)}</a> <span class="muted">${esc(h.source)}</span></li>`).join("")}</ul></div>
+    </div>
+    <div class="tablewrap"><table><thead><tr><th>Action</th><th>Stock</th><th>Score</th><th>Last</th><th>Order</th><th>Why</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+}
+
+async function loadBrief() {
+  try { renderBrief(await (await fetch("/api/brief")).json()); }
+  catch (e) { $("#briefBody").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+$("#runBrief").addEventListener("click", async () => {
+  $("#runBrief").disabled = true;
+  $("#briefBody").innerHTML = "Running morning brief: market data, sectors, announcements, news, Gemini… (1–3 minutes)";
+  try {
+    const res = await fetch("/api/brief/run", { method: "POST" }), b = await res.json();
+    if (!res.ok) throw new Error(b.error || b.message);
+    renderBrief(b);
+  } catch (e) { $("#briefBody").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  $("#runBrief").disabled = false;
+});
+
+$("#briefBody").addEventListener("click", e => {
+  const b = e.target.closest("button[data-plan]"); if (!b) return;
+  const p = BRIEF.plan.find(x => x.symbol === b.dataset.plan);
+  RESULTS["plan:" + p.symbol] = { price: p.limit_price ?? p.price, suggested_qty: p.qty, position: p.action === "SELL" ? { qty: p.qty } : null,
+                                   ai: null, action: p.action };
+  openOrder(p.action, p.symbol, "plan:" + p.symbol);
+});
+
+function openOrder(side, sym, key) {
+  const r = RESULTS[key || sym];
+  current = { side, sym };
+  $("#dlgTitle").textContent = `${side} ${sym}`;
+  $("#fQty").value = side === "SELL" ? (r.position?.qty || "") : r.suggested_qty;
+  $("#fPrice").value = r.price;
+  $("#confirm").className = side === "BUY" ? "buy" : "sell";
+  $("#confirm").textContent = `Place ${side} order`;
+  $("#confirm").disabled = false;
+  $("#result").textContent = "";
+  let note = CFG.risk.dry_run ? "Test mode is on: the AKD order form will be filled but NOT submitted." : "LIVE: this sends a real order to AKD Trade.";
+  if (r.ai && r.ai.verdict !== side) note += ` Gemini's view is ${r.ai.verdict}.`;
+  if (r.action !== side) note += ` The rules say ${r.action}.`;
+  $("#fNote").textContent = note;
+  updateTotal();
+  $("#dlg").showModal();
+}
+
+function updateTotal() {
+  const v = (+$("#fQty").value || 0) * (+$("#fPrice").value || 0);
+  const over = v > CFG.risk.max_order_value_pkr;
+  $("#fTotal").innerHTML = `Order value: <b>PKR ${fmt(v, 0)}</b>${over ? ` <span class="err">(over your PKR ${fmt(CFG.risk.max_order_value_pkr, 0)} limit)</span>` : ""}`;
+}
+
+async function sendOrder() {
+  $("#confirm").disabled = true;
+  $("#result").textContent = "Opening AKD Trade… (complete any OTP in the browser window)";
+  try {
+    const res = await fetch("/api/order", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ side: current.side, symbol: current.sym, qty: $("#fQty").value, price: $("#fPrice").value }) });
+    const r = await res.json();
+    $("#result").innerHTML = `<span style="color:var(${r.ok ? "--buy" : "--sell"})">${esc(r.message)}</span>`;
+  } catch (e) {
+    $("#result").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+  loadLog();
+}
+
+$("#grid").addEventListener("click", e => { const b = e.target.closest("button[data-side]"); if (b) openOrder(b.dataset.side, b.dataset.sym); });
+$("#fQty").addEventListener("input", updateTotal);
+$("#fPrice").addEventListener("input", updateTotal);
+$("#cancel").addEventListener("click", () => $("#dlg").close());
+$("#confirm").addEventListener("click", sendOrder);
+$("#refresh").addEventListener("click", async () => { await loadConfig(); loadAll(); });
+
+(async () => { await loadConfig(); loadLog(); loadBrief(); loadAll(); })();
+</script>
+</body>
+</html>

@@ -1,0 +1,69 @@
+# ---------------------------------------------------------------
+# PSX Trading Assistant - configuration
+# ---------------------------------------------------------------
+
+# Stocks to analyse and watch
+watchlist: [FCCL, FABL, PSO, NBP, SSGC, NML, DCL, TRG, NCL, PKGP, PPL, AKBL, WTL, PAKRI, OGDC]
+
+# Morning brief: market scan only considers stocks trading at least this many shares/day (20-day avg)
+brief:
+  min_avg_volume: 200000
+  max_new_buys: 3        # at most this many BUY orders proposed per day
+  run_at: "08:45"        # Windows Task Scheduler time (Mon-Fri), before the 09:30 open
+
+# Price alerts: notify when price crosses these levels
+alerts:
+  OGDC: {above: 330, below: 290}
+  SYS:  {below: 400}
+
+# Your current holdings (used for stop-loss / take-profit)
+# From CDC Account Balance Report 30/11/2026 (AKD sub-account). Fill avg_cost (price you paid)
+# to enable stop-loss / take-profit for that stock.
+positions:
+  # SYMBOL: {qty: 100, avg_cost: 250.0}
+
+strategy:
+  sma_fast: 20
+  sma_slow: 50
+  rsi_period: 14
+  rsi_oversold: 30
+  rsi_overbought: 70
+  max_pe: 12            # P/E above this counts against a BUY
+  min_score_buy: 3      # score >= this -> BUY signal
+  max_score_sell: -3    # score <= this -> SELL signal
+  stop_loss_pct: 8      # sell if price falls 8% below avg cost
+  take_profit_pct: 20   # sell if price rises 20% above avg cost
+
+# Gemini second opinion. Key is read from the GEMINI_API_KEY env var (never put it here).
+ai:
+  enabled: true
+  model: gemini-flash-lite-latest      # works on your key's free tier
+  fallback_model: gemini-flash-latest  # tried if the main model is overloaded
+  require_agreement: true   # in 'trade', only offer orders where Gemini agrees with the rules
+
+risk:
+  max_order_value_pkr: 100000   # refuse any single order larger than this
+  max_orders_per_day: 5
+  dry_run: true                 # true = fill the order form but NEVER click submit
+
+# ---------------------------------------------------------------
+# AKD Trade web platform
+# Credentials are NOT stored here: set env vars AKD_USERNAME / AKD_PASSWORD.
+# Selectors must be recorded from your own login using:
+#     python main.py record
+# then pasted below.
+# ---------------------------------------------------------------
+akd:
+  url: "https://REPLACE-WITH-AKD-TRADE-WEB-URL"
+  selectors:
+    username: "#username"
+    password: "#password"
+    login_button: "button[type=submit]"
+    logged_in_marker: "text=Market Watch"   # something visible only after login
+    open_buy: "text=Buy"
+    open_sell: "text=Sell"
+    symbol: "input[name=symbol]"
+    quantity: "input[name=quantity]"
+    price: "input[name=price]"
+    submit_order: "button:has-text('Submit')"
+    confirm_order: "button:has-text('Confirm')"   # leave "" if no second confirm dialog
