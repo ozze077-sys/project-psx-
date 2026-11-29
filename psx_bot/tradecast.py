@@ -1,8 +1,9 @@
 """Connect to the AKD Trade Cast desktop app (Java) through the Java Access Bridge.
 
-Step 1 (now): read-only - dump the window's control tree so we can map the order form.
-    python -m psx_bot.tradecast dump            -> tradecast_tree.txt
-    python -m psx_bot.tradecast dump "Buy Order" -> dump a different window (e.g. order dialog)
+    python -m psx_bot.tradecast start            open Trade Cast if needed, wait, auto-login
+    python -m psx_bot.tradecast login            log in (login window must be open)
+    python -m psx_bot.tradecast windows          list Java windows the bridge can see
+    python -m psx_bot.tradecast dump [title]     save a window's controls to tradecast_tree.txt
 """
 import ctypes
 import os
@@ -104,6 +105,41 @@ def _nodes(tree):
     return [n for n in tree]
 
 
+LAUNCHER = os.path.expandvars(r"%USERPROFILE%\OneDrive\Desktop\launch.jnlp")
+JAVAWS = r"C:\Program Files (x86)\Java\jre1.8.0_491\bin\javaws.exe"
+
+
+def wait_for_window(jab, title_part, timeout=60):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        if any(title_part.lower() in (t or "").lower() for _, _, t in java_windows(jab)):
+            return True
+        time.sleep(2)
+    return False
+
+
+def start():
+    """Open Trade Cast (if not already open), wait for its window, then log in."""
+    import subprocess
+    jab = start_bridge()
+    tasks = subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
+    running = "jp2launcher.exe" in tasks or "javaws.exe" in tasks  # app, or its launcher still loading
+    # The bridge needs a few seconds to discover windows - never launch a 2nd copy
+    # (Trade Cast allows only one; a second launch closes the first).
+    if running:
+        if not wait_for_window(jab, MAIN_TITLE, timeout=180):
+            print("Trade Cast is running but its window is not visible to the bridge - restart Trade Cast.")
+            return False
+    else:
+        print("Starting Trade Cast...")
+        subprocess.Popen([JAVAWS, LAUNCHER])
+        if not wait_for_window(jab, MAIN_TITLE, timeout=180):
+            print("Trade Cast did not open within 3 minutes.")
+            return False
+    return login(jab)
+
+
 def login(jab=None):
     """Log in to the Trade Cast login window using AKD_USERNAME / AKD_PASSWORD.
 
@@ -120,6 +156,10 @@ def login(jab=None):
         raise RuntimeError("AKD_USERNAME / AKD_PASSWORD not set (put them in .env/.env and save the file)")
 
     jab = jab or start_bridge()
+    # Wait until the bridge can really see a Trade Cast window (it may still be loading, or
+    # it may have closed itself - then fail fast instead of hanging).
+    if not wait_for_window(jab, MAIN_TITLE, timeout=60):
+        raise RuntimeError("Trade Cast window not found - is it open? (run: python -m psx_bot.tradecast start)")
     attach(jab, MAIN_TITLE)
     nodes = _nodes(ContextTree(jab))
     info = [(n, n.context_info) for n in nodes]
@@ -380,3 +420,5 @@ if __name__ == "__main__":
         print(java_windows(start_bridge()))
     elif cmd == "login":
         login()
+    elif cmd == "start":
+        start()
