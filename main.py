@@ -19,13 +19,8 @@ from psx_bot.strategy import analyse, check_alerts
 
 
 def load_cfg():
-    from pathlib import Path
-    import shutil
-    root = Path(__file__).resolve().parent
-    cfg = root / "config.yaml"
-    if not cfg.exists():  # first run from a fresh clone
-        shutil.copy(root / "config.example.yaml", cfg)
-    return yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    from psx_bot.config import load_cfg as _load
+    return _load()
 
 
 def run_analysis(cfg, quiet=False, use_ai=True):
@@ -70,14 +65,25 @@ def main():
     o.add_argument("symbol"); o.add_argument("qty", type=int); o.add_argument("price", type=float)
     sub.add_parser("record")
     sub.add_parser("ui")
+    sub.add_parser("ui-classic")
     sub.add_parser("brief")
+    sub.add_parser("backtest")
+    ev = sub.add_parser("evening"); ev.add_argument("--wait", action="store_true")
     sub.add_parser("schedule")
     a = ap.parse_args()
-    if a.cmd == "ui":
+    if a.cmd == "ui":  # FastAPI backend + web frontend on http://127.0.0.1:8000  (API docs: /docs)
+        import api; api.run(); return
+    if a.cmd == "ui-classic":  # old HTML dashboard on http://127.0.0.1:8050
         import server; server.run(); return
     if a.cmd == "brief":
         from psx_bot.brief import run_brief
         run_brief(load_cfg()); return
+    if a.cmd == "backtest":
+        from psx_bot.learn import backtest
+        backtest(load_cfg()); return
+    if a.cmd == "evening":
+        from psx_bot.learn import evening
+        evening(load_cfg(), wait=a.wait); return
     if a.cmd == "schedule":
         from psx_bot.scheduler import install
         install(); return

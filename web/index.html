@@ -128,6 +128,17 @@
     <div id="briefBody" class="muted">Loading morning brief…</div>
   </section>
 
+  <section id="model" class="brief" style="margin-top:14px">
+    <div class="brief-head">
+      <h2 style="margin:0">Daily model report</h2>
+      <label class="toggle">Report of <select id="evDate"></select></label>
+      <div class="spacer"></div>
+      <button id="runEvening" class="primary">Generate report</button>
+    </div>
+    <div id="evStatus" class="muted" style="margin-bottom:10px"></div>
+    <div id="evBody" class="muted">Loading daily report…</div>
+  </section>
+
   <h2>Watchlist</h2>
   <div class="summary">
     <div class="stat"><b id="nBuy">–</b><span>Buy signals</span></div>
@@ -273,8 +284,11 @@ function renderBrief(b) {
     return `<tr><td><span class="badge ${e.action}" style="margin:0">${e.action}</span></td>
       <td><b>${esc(e.symbol)}</b><div class="muted">${esc(e.sector || "")}${e.source === "scan" ? " · market scan" : e.source === "holding" ? " · holding" : ""}</div></td>
       <td class="num">${e.score > 0 ? "+" : ""}${e.score}</td><td class="num">${fmt(e.price)}</td><td class="num">${order}</td>
-      <td><details><summary>${e.reasons.length} reasons${e.insider_flags.length ? " · insider filing" : ""}</summary><ul>${list(e.reasons)}</ul>
-        ${e.insider_flags.map(a => `<div class="muted">Insider: <a href="${esc(a.pdf)}" target="_blank">${esc(a.title)}</a></div>`).join("")}</details></td>
+      <td style="min-width:300px"><div>${esc(e.plain_summary || "")}</div>
+        <details><summary>${(e.plain_reasons || []).length} signs${e.insider_flags.length ? " · insider filing" : ""}</summary>
+          <ul style="list-style:none;padding-left:0">${(e.plain_reasons || []).map(([t, tone]) => `<li>${tone === "+" ? "👍" : tone === "-" ? "👎" : "ℹ️"} ${esc(t)}</li>`).join("")}</ul>
+          ${e.insider_flags.map(a => `<div class="muted">Filing: <a href="${esc(a.pdf)}" target="_blank">${esc(a.title)}</a></div>`).join("")}
+          <details><summary class="muted">technical details</summary><ul>${list(e.reasons)}</ul></details></details></td>
       <td>${btn}</td></tr>`;
   }).join("");
   $("#briefBody").innerHTML = `
@@ -291,7 +305,7 @@ function renderBrief(b) {
       ${sv ? `<div class="box"><h4>News impact on sectors</h4><ul style="padding-left:0;list-style:none">${sv}</ul></div>` : ""}
       <div class="box news"><h4>Headlines</h4><ul>${b.headlines.slice(0, 8).map(h => `<li><a href="${esc(h.link)}" target="_blank">${esc(h.title)}</a> <span class="muted">${esc(h.source)}</span></li>`).join("")}</ul></div>
     </div>
-    <div class="tablewrap"><table><thead><tr><th>Action</th><th>Stock</th><th>Score</th><th>Last</th><th>Order</th><th>Why</th><th></th></tr></thead>
+    <div class="tablewrap"><table><thead><tr><th>Action</th><th>Stock</th><th>Score</th><th>Last</th><th>Order</th><th>Why (simple)</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>`;
 }
 
@@ -364,7 +378,154 @@ $("#cancel").addEventListener("click", () => $("#dlg").close());
 $("#confirm").addEventListener("click", sendOrder);
 $("#refresh").addEventListener("click", async () => { await loadConfig(); loadAll(); });
 
-(async () => { await loadConfig(); loadLog(); loadBrief(); loadAll(); })();
+// ---------------------------------------------------------------- daily model report
+let EV_LIST = null;
+const mdLite = t => esc(t || "").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").split(/\n/)
+  .map(l => l.trim()).filter(Boolean)
+  .map(l => /^[-*•]\s+/.test(l) ? `<li>${l.replace(/^[-*•]\s+/, "")}</li>` : `<p style="margin:4px 0">${l}</p>`).join("")
+  .replace(/(<li>.*?<\/li>)+/g, m => `<ul>${m}</ul>`);
+const mark = c => c === null || c === undefined ? "⏸️" : c ? "✅" : "❌";
+const pct = v => v == null ? "–" : `${v > 0 ? "+" : ""}${fmt(v)}%`;
+
+function gradeTable(rows) {
+  if (!rows || !rows.length) return `<div class="muted">No picks to grade.</div>`;
+  return `<div class="tablewrap"><table><thead><tr><th></th><th>Action</th><th>Stock</th><th>Return</th><th>Market</th><th>vs market</th><th>Notes</th></tr></thead><tbody>${
+    rows.map(r => {
+      const notes = [];
+      if (r.result) notes.push(esc(r.result));
+      if (r.action === "BUY" && r.filled === false) notes.push("limit not filled - no trade");
+      if (r.fill_price) notes.push(`filled @ ${fmt(r.fill_price)}`);
+      if (r.return_from_entry_ !== undefined) notes.push(`from entry ${pct(r.return_from_entry_)}`);
+      if (r["return_from_entry_%"] !== undefined) notes.push(`from entry ${pct(r["return_from_entry_%"])}`);
+      if (r.stop_hit) notes.push("STOP hit"); if (r.target_hit) notes.push("TARGET hit");
+      if (r.window) notes.push(esc(r.window));
+      return `<tr><td>${mark(r.correct)}</td><td><span class="badge ${esc(r.action)}" style="margin:0">${esc(r.action)}</span></td>
+        <td><b>${esc(r.symbol)}</b></td><td class="num">${pct(r["return_%"])}</td><td class="num">${pct(r["market_%"])}</td>
+        <td class="num" style="color:var(${(r["excess_%"] || 0) >= 0 ? "--buy" : "--sell"})">${pct(r["excess_%"])}</td><td class="muted">${notes.join(" · ")}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+}
+
+function renderEvening(rep) {
+  if (!rep || !rep.date) { $("#evBody").innerHTML = `No daily report yet. Press <b>Generate report</b>.`; return; }
+  if (rep.error) { $("#evBody").innerHTML = `<span class="err">${esc(rep.error)}</span>`; return; }
+  const parts = [];
+  parts.push(`<div class="muted" style="margin-bottom:8px">Based on PSX close of <b>${esc(rep.date)}</b> · picks for <b>${esc(rep.picks_for || "next trading day")}</b></div>`);
+  const np = rep.next_day_picks || {};
+  const picks = [...(np.buys || []), ...(np.sells || [])];
+  parts.push(`<h3 style="margin:10px 0 6px;font-size:14px">Picks for ${esc(rep.picks_for || "next trading day")}</h3>`);
+  parts.push(picks.length ? `<div class="tablewrap"><table><thead><tr><th>Action</th><th>Stock</th><th>Score</th><th>Close</th><th>Order</th><th>Why (simple)</th><th></th></tr></thead><tbody>${
+    picks.map(e => `<tr><td><span class="badge ${e.action}" style="margin:0">${e.action}</span></td>
+      <td><b>${esc(e.symbol)}</b><div class="muted">${esc(e.sector || "")}</div></td><td class="num">${e.score > 0 ? "+" : ""}${fmt(e.score)}</td>
+      <td class="num">${fmt(e.close)}</td>
+      <td class="num">${e.action === "BUY" ? `${fmt(e.limit)} × ${e.qty}<div class="muted">stop ${fmt(e.stop)} · target ${fmt(e.target)}</div>` : ""}</td>
+      <td style="min-width:280px">${esc(e.plain || "")}<details><summary>technical details</summary><ul>${(e.why || []).map(w => `<li>${esc(w)}</li>`).join("")}</ul></details></td>
+      <td>${e.action === "BUY" || e.action === "SELL" ? `<button class="${e.action.toLowerCase()}" data-ev="${esc(e.symbol)}">${e.action}</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="muted">No stock scored high enough - no buys.</div>`);
+  if ((np.watch || []).length) parts.push(`<div class="muted" style="margin-top:6px">Watch: ${np.watch.map(w => `${esc(w.symbol)} (${w.score > 0 ? "+" : ""}${fmt(w.score, 1)})`).join(", ")}</div>`);
+
+  for (const [name, g] of Object.entries(rep.graded || {})) {
+    const rows = [...(g.buys || []), ...(g.sells || []), ...(g.picks || [])];
+    const ok = rows.filter(r => r.correct === true).length, n = rows.filter(r => r.correct === true || r.correct === false).length;
+    parts.push(`<h3 style="margin:16px 0 6px;font-size:14px">How did the ${esc(name.replace("_", " "))} picks do? <span class="muted">(made ${esc(g.made_on)}${n ? ` · ${ok}/${n} correct` : ""})</span></h3>` + gradeTable(rows));
+  }
+  for (const [made, rows] of Object.entries(rep.final || {})) {
+    const ok = (rows || []).filter(r => r.correct === true).length, n = (rows || []).filter(r => r.correct === true || r.correct === false).length;
+    parts.push(`<h3 style="margin:16px 0 6px;font-size:14px">Final 5-day result of picks made ${esc(made)} <span class="muted">${n ? `· ${ok}/${n} correct` : ""}</span></h3>` + gradeTable(rows));
+  }
+
+  parts.push(howItWorks(rep.weights_after || {}));
+  const wb = rep.weights_before || {}, wa = rep.weights_after || {}, ic = rep.today_factor_ic || {};
+  parts.push(`<details style="margin-top:14px"><summary style="font-size:13px">What the model learned (factor weights)</summary>
+    <div class="tablewrap" style="margin-top:6px"><table><thead><tr><th>Factor</th><th>Weight before</th><th>Weight after</th><th>Latest 5-day IC</th></tr></thead><tbody>${
+    Object.keys(wa).map(k => `<tr><td>${esc(k)}</td><td class="num">${fmt(wb[k])}</td><td class="num"><b>${fmt(wa[k])}</b></td><td class="num">${ic[k] == null ? "–" : fmt(ic[k], 3)}</td></tr>`).join("")}</tbody></table></div></details>`);
+  if (rep.lessons) parts.push(`<div class="box" style="margin-top:14px"><h4>Lessons (AI review)</h4>${mdLite(rep.lessons)}</div>`);
+  $("#evBody").innerHTML = parts.join("");
+  EV_CURRENT = rep;
+}
+let EV_CURRENT = null;
+
+// Simple explanation of how the score works, using the model's current weights.
+const SIGNAL_TEXT = {
+  trend: ["Price rising steadily for a few weeks", "Price falling for a few weeks"],
+  high52: ["Price near its highest level of the year", "Price near its lowest level of the year"],
+  rsi: ["Price dropped a lot recently (looks cheap)", "Heavy buying in recent days"],
+  cross: ["Just turned from falling to rising", "Just turned from rising to falling"],
+  macd: ["Picking up speed upwards", "Losing speed"],
+  sector: ["In one of the strongest sectors this month", "In one of the weakest sectors"],
+  mom20: ["Up more than 5% this month", "Down more than 5% this month"],
+  rev5: ["Fell more than 5% this week", "Jumped more than 5% this week"],
+  volsurge: ["Unusually heavy trading on an up day", "Unusually heavy trading on a down day"],
+};
+function howItWorks(w) {
+  const rows = Object.entries(w).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).map(([k, v]) => {
+    const [pos, neg] = SIGNAL_TEXT[k] || [k, k];
+    const dots = Math.round(Math.min(2, Math.abs(v)) * 2);   // 0..4
+    const imp = v === 0 ? `<span class="muted">ignored (has not worked reliably)</span>`
+      : `${"●".repeat(dots)}${"○".repeat(4 - dots)} <span class="muted">${Math.abs(v).toFixed(1)} pts</span>`;
+    const effect = v > 0 ? `<b>${esc(pos)}</b> → adds points` : v < 0 ? `<b>${esc(neg)}</b> → adds points <span class="muted">(the model found this usually keeps going up)</span>` : esc(pos);
+    return `<tr><td>${effect}</td><td>${imp}</td></tr>`;
+  }).join("");
+  return `<details class="box" style="margin-top:14px" open><summary style="font-size:14px;color:var(--text);font-weight:600">How the score works (simple)</summary>
+    <ol style="margin:8px 0;padding-left:20px;font-size:13px">
+      <li>Every evening the tool looks at about 250 actively traded PSX shares.</li>
+      <li>Each share gets <b>points</b> for good signs and loses points for bad signs (table below). The total is its <b>score</b>.</li>
+      <li>The <b>3 shares with the highest score</b> become tomorrow's BUY picks. Shares you own with a very low score get a SELL suggestion.</li>
+      <li>Each pick has a plan: buy price (a little below yesterday's close), a <b>stop-loss</b> (sell if it falls about 8%) and a <b>target</b> (sell at about +20%).</li>
+      <li>Every evening it <b>checks how its picks did against the average share</b>. Signs that keep working get more points; signs that stop working get fewer. That is how it learns.</li>
+    </ol>
+    <div class="tablewrap"><table><thead><tr><th>Sign it looks for</th><th>How much it counts now</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="muted" style="margin-top:6px">✅ = did better than the average share · ❌ = did worse · ⏸️ = buy price was never reached, so no trade.
+      Results are always compared with the average share, so a pick only counts as good if it beat the market.</div>
+  </details>`;
+}
+
+function nextTradingDay(dateStr) {
+  const d = new Date(dateStr + "T12:00:00"); do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+  return d.toISOString().slice(0, 10);
+}
+
+async function loadEvening(date) {
+  try {
+    EV_LIST = await (await fetch("/api/evening/list")).json();
+    const sel = $("#evDate");
+    sel.innerHTML = EV_LIST.dates.map(d => `<option value="${d}">${d} close → picks for ${nextTradingDay(d)}</option>`).join("") || `<option>none yet</option>`;
+    if (date) sel.value = date;
+    const a = EV_LIST;
+    $("#evStatus").innerHTML = `Auto-updates every day at <b>${esc(a.auto_at || "00:00")}</b> (while the dashboard is running)` +
+      (a.last_run ? ` · last generated ${esc(a.last_run.replace("T", " "))} (${esc(a.last_run_by)})` : "") +
+      (a.running ? ` · <b>generating now…</b>` : "") + (a.last_error ? ` · <span class="err">last error: ${esc(a.last_error)}</span>` : "");
+    const rep = await (await fetch("/api/evening" + (sel.value && EV_LIST.dates.length ? `?date=${sel.value}` : ""))).json();
+    renderEvening(rep);
+    if (EV_LIST.dates[0]) $("#runEvening").textContent = `Generate report for ${nextTradingDay(EV_LIST.dates[0])}`;
+  } catch (e) { $("#evBody").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+$("#evDate").addEventListener("change", e => loadEvening(e.target.value));
+$("#runEvening").addEventListener("click", async () => {
+  const b = $("#runEvening"); b.disabled = true;
+  $("#evBody").innerHTML = "Generating: loading PSX data, grading picks, learning, picking for the next trading day… (1–3 minutes)";
+  try {
+    const rep = await (await fetch("/api/evening/run", { method: "POST" })).json();
+    if (rep.error) throw new Error(rep.error);
+    await loadEvening(rep.date);
+  } catch (e) { $("#evBody").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  b.disabled = false;
+});
+$("#evBody").addEventListener("click", e => {
+  const b = e.target.closest("button[data-ev]"); if (!b || !EV_CURRENT) return;
+  const np = EV_CURRENT.next_day_picks, p = [...np.buys, ...np.sells].find(x => x.symbol === b.dataset.ev);
+  RESULTS["ev:" + p.symbol] = { price: p.limit ?? p.close, suggested_qty: p.qty, position: p.action === "SELL" ? { qty: p.qty } : null, ai: null, action: p.action };
+  openOrder(p.action, p.symbol, "ev:" + p.symbol);
+});
+// pick up the automatic midnight update without reloading the page
+setInterval(async () => {
+  try {
+    const l = await (await fetch("/api/evening/list")).json();
+    if (EV_LIST && (l.dates[0] !== EV_LIST.dates[0] || l.running !== EV_LIST.running)) loadEvening();
+  } catch (e) {}
+}, 60000);
+
+(async () => { await loadConfig(); loadLog(); loadBrief(); loadEvening(); loadAll(); })();
 </script>
 </body>
 </html>

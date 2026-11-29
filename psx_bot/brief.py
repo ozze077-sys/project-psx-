@@ -294,6 +294,9 @@ def run_brief(cfg, screen_top=8):
         for k in ("limit_price", "qty", "stop_loss", "take_profit"):
             e.pop(k, None)
     plan.sort(key=lambda e: (order[e["action"]], -e["score"]))
+    from .plain import explain
+    for e in plan:
+        explain(e)
 
     brief = {
         "date": str(dt.date.today()),

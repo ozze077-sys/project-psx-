@@ -25,13 +25,8 @@ _order_lock = threading.Lock()  # one broker browser session at a time
 
 
 def load_cfg():
-    from pathlib import Path
-    import shutil
-    root = Path(__file__).resolve().parent
-    cfg = root / "config.yaml"
-    if not cfg.exists():  # first run from a fresh clone
-        shutil.copy(root / "config.example.yaml", cfg)
-    return yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    from psx_bot.config import load_cfg as _load
+    return _load()
 
 
 def _clean(x):
@@ -124,7 +119,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, read_log())
             if u.path == "/api/brief":
                 from psx_bot.brief import latest_brief
-                return self._send(200, latest_brief() or {})
+                from psx_bot.plain import explain
+                b = latest_brief() or {}
+                for e in b.get("plan", []):
+                    explain(e)
+                return self._send(200, b)
+            if u.path == "/api/evening/list":
+                return self._send(200, {"dates": evening_dates(), **AUTO})
+            if u.path == "/api/evening":
+                date = parse_qs(u.query).get("date", [None])[0]
+                return self._send(200, evening_report(date) or {})
             self._send(404, {"error": "not found"})
         except Exception as e:
             msg = str(e)
@@ -141,6 +145,8 @@ class Handler(BaseHTTPRequestHandler):
                 from psx_bot.brief import run_brief
                 with _order_lock:
                     return self._send(200, json.loads(json.dumps(run_brief(load_cfg()), default=str)))
+            if self.path == "/api/evening/run":
+                return self._send(200, run_evening("button"))
             if self.path == "/api/order":
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 return self._send(200, place_order(body))
@@ -153,7 +159,79 @@ class Handler(BaseHTTPRequestHandler):
         pass  # keep the terminal quiet
 
 
+# ------------------------------------------------------------------ daily model report
+_report_lock = threading.Lock()
+AUTO = {"auto_at": None, "last_run": None, "last_run_by": None, "running": False, "last_error": None}
+
+
+def _next_trading_day(date_str):
+    import datetime as dt
+    d = dt.date.fromisoformat(date_str) + dt.timedelta(days=1)
+    while d.weekday() >= 5:  # skip Sat/Sun (PSX holidays are not known in advance)
+        d += dt.timedelta(days=1)
+    return d.isoformat()
+
+
+def evening_dates():
+    return sorted((p.stem.replace("evening_", "") for p in (ROOT / "reports").glob("evening_*.json")), reverse=True)
+
+
+def evening_report(date=None):
+    dates = evening_dates()
+    if not dates:
+        return None
+    date = date if date in dates else dates[0]
+    rep = json.loads((ROOT / "reports" / f"evening_{date}.json").read_text(encoding="utf-8"))
+    rep["picks_for"] = _next_trading_day(rep["date"])
+    return rep
+
+
+def run_evening(by):
+    """Grade picks, learn, and make the next trading day's picks (same as `main.py evening`)."""
+    from psx_bot.learn import evening
+    from psx_bot.secrets import load_env
+    import datetime as dt
+    if not _report_lock.acquire(blocking=False):
+        return {"error": "A report is already being generated - please wait."}
+    AUTO["running"] = True
+    try:
+        load_env()
+        rep = evening(load_cfg())
+        AUTO.update(last_run=dt.datetime.now().isoformat(timespec="seconds"), last_run_by=by, last_error=None)
+        out = json.loads(json.dumps(rep, default=str))
+        out["picks_for"] = _next_trading_day(out["date"])
+        return out
+    except Exception as e:
+        traceback.print_exc()
+        AUTO["last_error"] = str(e)
+        return {"error": str(e)}
+    finally:
+        AUTO["running"] = False
+        _report_lock.release()
+
+
+def _auto_updater():
+    """Run the daily report by itself at brief.dashboard_refresh_at (default 00:00), once per day."""
+    import datetime as dt
+    import time
+    done_for = None
+    while True:
+        try:
+            at = str((load_cfg().get("brief") or {}).get("dashboard_refresh_at", "00:00"))
+            AUTO["auto_at"] = at
+            now = dt.datetime.now()
+            if now.strftime("%H:%M") == at and done_for != now.date():
+                done_for = now.date()
+                print(f"[{now:%H:%M}] auto-updating daily report...")
+                run_evening("auto")
+        except Exception as e:
+            AUTO["last_error"] = str(e)
+        time.sleep(30)
+
+
 def run():
+    import os
+    os.chdir(ROOT)  # reports/, model/ and .cache/ are relative to the project folder
     url = f"http://127.0.0.1:{PORT}"
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
@@ -162,6 +240,7 @@ def run():
         webbrowser.open(url)
         return
     print(f"PSX dashboard running at {url}  (Ctrl+C to stop)")
+    threading.Thread(target=_auto_updater, daemon=True).start()
     threading.Timer(1, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()

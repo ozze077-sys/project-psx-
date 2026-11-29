@@ -3,3 +3,7 @@ pandas
 pyyaml
 requests
 beautifulsoup4
+fastapi
+uvicorn[standard]
+java-access-bridge-wrapper
+six

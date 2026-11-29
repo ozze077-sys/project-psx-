@@ -17,3 +17,6 @@ data/
 __pycache__/
 *.pyc
 run_morning_brief.bat
+run_evening.bat
+model/
+settings.yaml

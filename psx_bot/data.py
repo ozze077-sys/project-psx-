@@ -75,8 +75,19 @@ def get_quote(symbol: str) -> dict:
 def load_market() -> pd.DataFrame:
     """Every stock, every cached trading day: columns date, symbol, sector, name, open, high, low, close, volume."""
     _ensure_daily_files()
+    files = sorted(MKT_DIR.glob("*.lis"))
+    # Parsing ~500 text files is slow; keep one combined copy and rebuild only when files change.
+    cache = MKT_DIR.parent / "market.pkl"
+    key = f"{len(files)}|{files[-1].name if files else ''}"
+    if cache.exists():
+        try:
+            saved_key, df = pd.read_pickle(cache)
+            if saved_key == key:
+                return df
+        except Exception:
+            pass
     rows = []
-    for f in sorted(MKT_DIR.glob("*.lis")):
+    for f in files:
         for line in f.read_text(encoding="latin1").splitlines():
             p = line.split("|")
             if len(p) > 8 and p[7]:
@@ -87,7 +98,9 @@ def load_market() -> pd.DataFrame:
                 except ValueError:
                     pass
     df = pd.DataFrame(rows, columns=["date", "symbol", "sector", "name", "open", "high", "low", "close", "volume"])
-    return df[df["close"] > 0]
+    df = df[df["close"] > 0]
+    pd.to_pickle((key, df), cache)
+    return df
 
 
 def sector_names() -> dict:
@@ -155,14 +168,17 @@ def get_history(symbol: str) -> pd.DataFrame:
 # ---- Daily closing files: https://dps.psx.com.pk/download/mkt_summary/YYYY-MM-DD.Z (zip)
 # One small file per trading day holds every stock's OHLC + volume. Cached in .cache/mkt/.
 MKT_DIR = Path(".cache") / "mkt"
-HISTORY_DAYS = 260  # calendar days to look back (~ 6 months of trading days)
+HISTORY_DAYS = int(__import__("os").getenv("PSX_HISTORY_DAYS", "260"))  # calendar days to look back
 _mkt_lock = threading.Lock()
+_TODAY_MISS = {}
 
 
 def _fetch_day(day: dt.date):
     """Return path to the cached day file, '' if no trading that day, None on network error."""
     f = MKT_DIR / f"{day}.lis"
     miss = MKT_DIR / f"{day}.none"
+    if time.time() - _TODAY_MISS.get(day, 0) < 1800:
+        return ""
     if f.exists():
         return f
     if miss.exists():
@@ -177,6 +193,8 @@ def _fetch_day(day: dt.date):
         return f
     if r.status_code == 404 and day < dt.date.today():
         miss.touch()  # holiday / weekend - remember so we don't ask again
+    elif r.status_code == 404:
+        _TODAY_MISS[day] = time.time()  # today's file not published yet - re-check in 30 min
     return ""
 
 
@@ -191,8 +209,19 @@ def _ensure_daily_files():
 
 def _history_from_daily_files(symbol: str) -> pd.DataFrame:
     _ensure_daily_files()
+    files = sorted(MKT_DIR.glob("*.lis"))
+    # Parsing ~500 text files is slow; keep one combined copy and rebuild only when files change.
+    cache = MKT_DIR.parent / "market.pkl"
+    key = f"{len(files)}|{files[-1].name if files else ''}"
+    if cache.exists():
+        try:
+            saved_key, df = pd.read_pickle(cache)
+            if saved_key == key:
+                return df
+        except Exception:
+            pass
     rows = []
-    for f in sorted(MKT_DIR.glob("*.lis")):
+    for f in files:
         for line in f.read_text(encoding="latin1").splitlines():
             p = line.split("|")
             # DATE|SYMBOL|SECTOR|NAME|OPEN|HIGH|LOW|CLOSE|VOLUME|LDCP|...

@@ -10,6 +10,8 @@ brief:
   min_avg_volume: 200000
   max_new_buys: 3        # at most this many BUY orders proposed per day
   run_at: "08:45"        # Windows Task Scheduler time (Mon-Fri), before the 09:30 open
+  evening_at: "18:30"    # evening review task (grade picks, learn, pick for next day)
+  dashboard_refresh_at: "00:00"   # dashboard updates its daily report by itself (24h clock; "12:00" = noon)
 
 # Price alerts: notify when price crosses these levels
 alerts:
