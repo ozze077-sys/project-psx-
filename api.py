@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pandas as pd
 from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, ORJSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parent
@@ -40,9 +41,13 @@ from psx_bot.broker_akd import market_open  # noqa: E402
 from psx_bot.plain import explain, translate  # noqa: E402
 from psx_bot.strategy import analyse  # noqa: E402
 
-app = FastAPI(title="PSX Assistant API", version="2.0",
+app = FastAPI(title="PSX Assistant API", version="3.0", default_response_class=ORJSONResponse,
               description="Backend for the PSX Assistant dashboard. All data is live from PSX + the model.")
+app.add_middleware(GZipMiddleware, minimum_size=1000)   # compress big JSON (charts, watchlist)
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
+DIST = ROOT / "frontend" / "dist"                        # built React app (npm run build)
+if (DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
 _brief_lock = threading.Lock()
 _mkt = {"t": 0, "df": None}
@@ -57,8 +62,47 @@ def market():
 
 
 def history(sym):
-    m = market()
-    return m[m["symbol"] == sym].set_index("date")[["open", "high", "low", "close", "volume"]].sort_index()
+    """One stock's full history straight from SQLite (indexed query, no full-market load)."""
+    from psx_bot import db
+    h = db.history(sym)
+    return h[h["close"] > 0]
+
+
+def quote(sym, max_age_min=15, force=False):
+    """Company-page data (price, P/E, YTD, announcements) from the SQLite cache; fetched from PSX
+    only when older than max_age_min (or force=True)."""
+    from psx_bot import db
+    from psx_bot.data import get_quote
+    if not force:
+        q = db.quote_get(sym, max_age_min)
+        if q:
+            return q
+    try:
+        q = get_quote(sym)
+        q.pop("raw", None)
+        db.quote_put(sym, q)
+        return db.quote_get(sym, None)
+    except Exception:
+        q = db.quote_get(sym, None)  # PSX unreachable -> use the last saved copy, however old
+        if q:
+            q["stale"] = True
+            return q
+        h = history(sym)
+        return {"price": float(h["close"].iloc[-1]) if len(h) else None, "pe": None, "announcements": []}
+
+
+def _refresher():
+    """Keep watchlist + holdings quotes fresh in SQLite: every 15 min in market hours, else every 2 h."""
+    while True:
+        try:
+            cfg = load_cfg()
+            syms = list(dict.fromkeys(list((cfg.get("positions") or {}).keys()) + cfg["watchlist"]))
+            for sym in syms:
+                quote(sym, max_age_min=14)
+            _watch_cache["t"] = 0  # next watchlist view rebuilds from the fresh quotes
+        except Exception as e:
+            print("refresher:", e)
+        time.sleep(900 if market_open() else 7200)
 
 
 def clean(o):
@@ -70,11 +114,20 @@ def clean(o):
 def _start_auto_updater():
     threading.Thread(target=reports._auto_updater, daemon=True, name="auto-updater").start()
     threading.Thread(target=market, daemon=True, name="preload-market").start()  # warm the price cache
+    threading.Thread(target=_refresher, daemon=True, name="quote-refresher").start()
 
 
 # ------------------------------------------------------------------ pages
 @app.get("/", include_in_schema=False)
 def index():
+    """React app if it has been built, otherwise the plain HTML dashboard."""
+    if (DIST / "index.html").exists():
+        return FileResponse(DIST / "index.html")
+    return FileResponse(ROOT / "web" / "app.html")
+
+
+@app.get("/classic", include_in_schema=False)
+def classic():
     return FileResponse(ROOT / "web" / "app.html")
 
 
@@ -171,7 +224,8 @@ def portfolio():
                      "avg_cost": cost, "profit_pct": round((px / cost - 1) * 100, 2) if cost else None,
                      "signal": sig.action, "score": sig.score,
                      "simple": [translate(x)[0] for x in sig.reasons[:3]]})
-    return clean({"as_of": str(market()["date"].max().date()), "total": sum(r.get("value", 0) for r in rows),
+    from psx_bot import db
+    return clean({"as_of": db.latest_date(), "total": sum(r.get("value", 0) for r in rows),
                   "rows": rows})
 
 
@@ -182,11 +236,9 @@ def stock(sym: str, days: int = 180):
     h = history(sym)
     if h.empty:
         raise HTTPException(404, f"No PSX data for {sym}")
-    try:
-        from psx_bot.data import get_quote
-        q = get_quote(sym)
-    except Exception:
-        q = {"price": float(h["close"].iloc[-1]), "pe": None, "announcements": []}
+    q = quote(sym)
+    if not q.get("price"):
+        q["price"] = float(h["close"].iloc[-1])
     sig = analyse(sym, h[["close", "volume"]], q, cfg)
     e = explain({"action": sig.action, "reasons": sig.reasons})
     c = h["close"]
@@ -199,15 +251,149 @@ def stock(sym: str, days: int = 180):
                             for i, r in ch.iterrows()]})
 
 
+@app.get("/api/stock/{sym}/candles")
+def candles(sym: str, days: int = 260):
+    """OHLC candles + volume + 20/50-day averages + RSI + BUY/SELL markers for the TradingView chart."""
+    from psx_bot.indicators import rsi
+    h = history(sym.upper())
+    if h.empty:
+        raise HTTPException(404, f"No PSX data for {sym}")
+    h = h[(h["open"] > 0) & (h["high"] > 0)]
+    c = h["close"]
+    s20, s50, r = c.rolling(20).mean(), c.rolling(50).mean(), rsi(c, 14)
+    up = s20 > s50
+    cross = up.astype(int).diff()
+    t = h.tail(days)
+    ts = [str(i.date()) for i in t.index]
+    line = lambda ser: [{"time": d, "value": round(float(v), 2)} for d, v in zip(ts, ser.loc[t.index]) if v == v]
+    markers = []
+    for d in t.index:
+        if cross.loc[d] == 1:
+            markers.append({"time": str(d.date()), "position": "belowBar", "shape": "arrowUp", "kind": "buy",
+                            "text": "BUY: started rising"})
+        elif cross.loc[d] == -1:
+            markers.append({"time": str(d.date()), "position": "aboveBar", "shape": "arrowDown", "kind": "sell",
+                            "text": "SELL: started falling"})
+    return {"symbol": sym.upper(),
+            "candles": [{"time": d, "open": o, "high": hi, "low": lo, "close": cl}
+                        for d, o, hi, lo, cl in zip(ts, t["open"], t["high"], t["low"], t["close"])],
+            "volume": [{"time": d, "value": float(v), "up": bool(cl >= o)} for d, v, o, cl in zip(ts, t["volume"], t["open"], t["close"])],
+            "sma20": line(s20), "sma50": line(s50), "rsi": line(r), "markers": markers}
+
+
+@app.get("/api/stock/{sym}/analysis")
+def stock_analysis(sym: str):
+    """Deep analysis: ratios with plain verdicts, sector & peers, dividends, insiders, interest-rate effect,
+    fair-value estimates, expected return, risk and the learned model's view."""
+    from psx_bot.analysis import analyse_stock
+    from psx_bot.brief import latest_brief
+    from psx_bot.learn import load_state
+    sym = sym.upper()
+    q = quote(sym)
+    if not q.get("price"):
+        h = history(sym)
+        if h.empty:
+            raise HTTPException(404, f"No PSX data for {sym}")
+        q["price"] = float(h["close"].iloc[-1])
+    q["symbol"] = sym
+    return clean(analyse_stock(sym, q, load_cfg(), load_state().get("weights"), latest_brief()))
+
+
+@app.post("/api/stock/{sym}/ai-analysis")
+def stock_ai_analysis(sym: str, fresh: bool = False):
+    """AI analyst write-up in simple words (Groq, Gemini fallback) from the deep analysis; cached per day."""
+    from psx_bot import db
+    from psx_bot.ai_advisor import _gemini, _groq
+    sym = sym.upper()
+    if not fresh:
+        hit = db.ai_get(sym, "analyst")
+        if hit:
+            return hit
+    a = stock_analysis(sym)
+    facts = {k: a[k] for k in ("symbol", "price", "sector", "ratios", "dividends", "insiders", "interest_rate",
+                               "valuation", "expected", "risk", "model")}
+    facts["sector_info"] = {k: a["sector_info"][k] for k in ("name", "median_pe", "median_div_yield", "performance", "news", "peers")}
+    prompt = ("You are a friendly PSX (Pakistan Stock Exchange) analyst writing for a beginner investor. Using ONLY the "
+              "facts below (no invented numbers or news), write a clear analysis in simple English. Reply as JSON: "
+              '{"headline": "one sentence", "verdict": "BUY|HOLD|SELL", "confidence": 0-100, '
+              '"strengths": ["..."], "weaknesses": ["..."], "sector_view": "2 sentences", '
+              '"dividend_view": "1-2 sentences", "rate_view": "1-2 sentences", "price_view": "2 sentences on fair value and expected price", '
+              '"what_to_watch": ["..."], "bottom_line": "2 simple sentences"}\n\n' + json.dumps(facts, default=str))
+    out = _groq(prompt)
+    if not out or not out.get("headline"):
+        out = _gemini(prompt, load_cfg())
+    if not out or not out.get("headline"):
+        raise HTTPException(503, "AI not available right now (check GROQ_API_KEY / GEMINI_API_KEY).")
+    db.ai_put(sym, "analyst", out)
+    return out
+
+
+@app.get("/api/db")
+def db_stats():
+    from psx_bot import db
+    return db.stats()
+
+
+_watch_cache = {"t": 0, "data": None}
+
+
+@app.get("/api/watchlist")
+def watchlist(days: int = 120, refresh: bool = False):
+    """All watchlist stocks at once: signal, technical + fundamental numbers, mini chart (cached 10 min)."""
+    if not refresh and _watch_cache["data"] and time.time() - _watch_cache["t"] < 600:
+        return _watch_cache["data"]
+    from concurrent.futures import ThreadPoolExecutor
+    from psx_bot.indicators import rsi
+    cfg = load_cfg()
+
+    def one(sym):
+        h = history(sym)
+        if h.empty:
+            return {"symbol": sym, "error": "no PSX data"}
+        # use the saved copy from SQLite whatever its age (the background refresher keeps it fresh);
+        # only the Refresh button forces a new fetch from PSX
+        q = quote(sym, max_age_min=None, force=refresh)
+        if not q.get("price"):
+            q["price"] = float(h["close"].iloc[-1])
+        c = h["close"]
+        sig = analyse(sym, h[["close", "volume"]], q, cfg)
+        e = explain({"action": sig.action, "reasons": sig.reasons})
+        sma20, sma50 = c.rolling(20).mean(), c.rolling(50).mean()
+        ch = pd.DataFrame({"close": c, "sma20": sma20, "sma50": sma50}).tail(days)
+        return {"symbol": sym, "price": q["price"], "signal": sig.action, "score": sig.score,
+                "summary": e["plain_summary"], "reasons": e["plain_reasons"], "technical": sig.reasons,
+                "pe": q.get("pe"), "ytd_pct": q.get("ytd_pct"), "change_1y_pct": q.get("change_1y_pct"),
+                "range_52w": (q.get("range_52w") or "").replace("—", "-").replace("�", "-"),
+                "rsi": round(float(rsi(c, cfg["strategy"]["rsi_period"]).iloc[-1]), 1),
+                "trend": "Up" if sma20.iloc[-1] > sma50.iloc[-1] else "Down",
+                "held": sym in (cfg.get("positions") or {}),
+                "chart": [{"date": str(i.date()), **{k: (None if pd.isna(v) else round(float(v), 2)) for k, v in r.items()}}
+                          for i, r in ch.iterrows()]}
+
+    syms = list(dict.fromkeys(cfg["watchlist"]))
+    with ThreadPoolExecutor(6) as ex:
+        out = list(ex.map(one, syms))
+    order = {"BUY": 0, "SELL": 1, "HOLD": 2}
+    out.sort(key=lambda r: (order.get(r.get("signal"), 3), -(r.get("score") or 0)))
+    from psx_bot import db
+    res = clean({"as_of": db.latest_date(), "stocks": out,
+                 "fetched_at": dt.datetime.now().isoformat(timespec="seconds")})
+    _watch_cache.update(t=time.time(), data=res)
+    return res
+
+
 @app.post("/api/stock/{sym}/review")
-def stock_review(sym: str):
+def stock_review(sym: str, fresh: bool = False):
+    """Groq + Gemini in parallel; cached per stock per day (fresh=true asks again)."""
     from psx_bot.ai_advisor import review
-    from psx_bot.data import get_quote
     sym = sym.upper()
     h = history(sym)
-    q = get_quote(sym)
+    q = quote(sym)
+    if not q.get("price"):
+        q["price"] = float(h["close"].iloc[-1])
     sig = analyse(sym, h[["close", "volume"]], q, load_cfg())
-    return clean(review(sig, q, h[["close", "volume"]], load_cfg()) or {"summary": "Gemini key not set"})
+    return clean(review(sig, q, h[["close", "volume"]], load_cfg(), use_cache=not fresh)
+                 or {"verdict": "?", "summary": "No AI key set (GROQ_API_KEY / GEMINI_API_KEY)"})
 
 
 # ------------------------------------------------------------------ track record
@@ -234,6 +420,7 @@ def get_settings():
             "max_new_buys": cfg["brief"].get("max_new_buys", 3),
             "dashboard_refresh_at": cfg["brief"].get("dashboard_refresh_at", "00:00"),
             "watchlist": cfg["watchlist"],
+            "policy_rate": (cfg.get("macro") or {}).get("policy_rate"),
             "positions": [{"symbol": s, "qty": p["qty"], "avg_cost": p.get("avg_cost")}
                           for s, p in (cfg.get("positions") or {}).items()]}
 
@@ -244,7 +431,8 @@ def save_settings(body: dict = Body(...)):
     save_overrides({"risk": {"max_order_value_pkr": int(body["max_order_value_pkr"])},
                     "brief": {"max_new_buys": int(body["max_new_buys"]),
                               "dashboard_refresh_at": str(body["dashboard_refresh_at"]).strip()},
-                    "watchlist": [w.strip().upper() for w in body["watchlist"] if w.strip()]})
+                    "watchlist": [w.strip().upper() for w in body["watchlist"] if w.strip()],
+                    "macro": {"policy_rate": float(body["policy_rate"]) if body.get("policy_rate") not in (None, "") else None}})
     cur = yaml.safe_load(OVERRIDES.read_text(encoding="utf-8")) or {}
     cur["positions"] = {p["symbol"].strip().upper(): {"qty": int(p["qty"] or 0),
                                                        "avg_cost": float(p["avg_cost"]) if p.get("avg_cost") not in (None, "") else None}

@@ -128,7 +128,7 @@ def macro_snapshot(indices):
 def gemini_market_view(macro, regime, sectors, news, candidates, cfg):
     key = os.getenv("GEMINI_API_KEY")
     ai = cfg.get("ai") or {}
-    if not key or not ai.get("enabled", True):
+    if not ai.get("enabled", True) or not (key or os.getenv("GROQ_API_KEY")):
         return None
     payload = {
         "date": str(dt.date.today()),
@@ -155,6 +155,14 @@ def gemini_market_view(macro, regime, sectors, news, candidates, cfg):
         '"key_risks": ["..."], "watch_today": ["events / data to watch today"]}\n\n'
         + json.dumps(payload, default=str)
     )
+    # Groq first (answers in seconds), Gemini as fallback
+    from .ai_advisor import _groq
+    g = _groq(prompt)
+    if g and g.get("market_outlook"):
+        g["source"] = g.get("model", "Groq")
+        return g
+    if not key:
+        return None
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
     for model in (ai.get("model", "gemini-flash-lite-latest"), ai.get("fallback_model", "gemini-flash-latest")):

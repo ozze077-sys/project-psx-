@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PSX Assistant</title>
+<script src="/static/vendor/lightweight-charts-4.2.0.js"></script>
 <style>
   :root {
     --bg: #f4f5f7; --panel: #ffffff; --surface: #fcfcfb; --text: #0b0b0b; --muted: #52514e; --line: #e3e4e6;
@@ -68,6 +69,16 @@
   .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.15); display: none; white-space: nowrap; }
   .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  .wgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
+  .wcard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .kv { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 12px; color: var(--muted); }
+  .kv b { display: block; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .kvh { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 2px; }
+  @media (max-width: 420px) { .wgrid { grid-template-columns: 1fr; } }
+  .tv { position: relative; height: 420px; } .tvrsi { position: relative; height: 130px; margin-top: 6px; }
+  .tvlegend { position: absolute; left: 10px; top: 6px; z-index: 3; font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; pointer-events: none; }
+  .ai2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; } .ai2 > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  @media (max-width: 560px) { .ai2 { grid-template-columns: 1fr; } .tv { height: 320px; } }
   .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s 1s linear infinite; vertical-align: middle; }
   @keyframes s { to { transform: rotate(360deg); } }
   @media (max-width: 560px) { header, nav { padding-left: 16px; padding-right: 16px; } }
@@ -83,6 +94,7 @@
 </header>
 <nav id="nav">
   <button data-tab="plan" class="active">📋 Today's plan</button>
+  <button data-tab="watch">👀 Watchlist</button>
   <button data-tab="report">🧠 Daily model report</button>
   <button data-tab="portfolio">💼 My portfolio</button>
   <button data-tab="stock">📈 Stock analysis</button>
@@ -91,6 +103,7 @@
 </nav>
 <main>
   <section class="tab active" id="tab-plan"></section>
+  <section class="tab" id="tab-watch"></section>
   <section class="tab" id="tab-report"></section>
   <section class="tab" id="tab-portfolio"></section>
   <section class="tab" id="tab-stock"></section>
@@ -120,7 +133,7 @@ const mdLite = t => esc(t || "").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").split(/\
 
 // ------------------------------------------------------------------ tabs
 const loaded = {};
-const LOADERS = { plan: loadPlan, report: loadReport, portfolio: loadPortfolio, stock: loadStockTab, track: loadTrack, settings: loadSettings };
+const LOADERS = { plan: loadPlan, watch: loadWatch, report: loadReport, portfolio: loadPortfolio, stock: loadStockTab, track: loadTrack, settings: loadSettings };
 function showTab(name) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + name));
@@ -130,9 +143,9 @@ function showTab(name) {
 $("#nav").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (b) showTab(b.dataset.tab); });
 
 // ------------------------------------------------------------------ charts (SVG, hover tooltips)
-function lineChart(el, rows, series) {
+function lineChart(el, rows, series, H = 300, W = 900) {
   // series: [{key, label, color}] - one y-axis, crosshair + tooltip
-  const W = 900, H = 300, P = { l: 56, r: 14, t: 10, b: 28 };
+  const P = { l: 56, r: 14, t: 10, b: 28 };
   const vals = rows.flatMap(r => series.map(s => r[s.key])).filter(v => v != null);
   const lo = Math.min(...vals), hi = Math.max(...vals), pad = (hi - lo) * 0.06 || 1;
   const y0 = lo - pad, y1 = hi + pad, n = rows.length;
@@ -185,6 +198,54 @@ function divergingBars(el, items, unit = "") {
       tip.style.display = "block"; tip.style.left = Math.min(ev.clientX - b.left + 12, b.width - tip.offsetWidth - 4) + "px"; tip.style.top = (ev.clientY - b.top + 10) + "px"; });
     g.addEventListener("mouseleave", () => tip.style.display = "none");
   });
+}
+
+// ------------------------------------------------------------------ TradingView candlestick chart
+async function candleChart(el, sym) {
+  el.innerHTML = `<div class="legend"><span><i style="background:${css("--s3")}"></i>Up day</span><span><i style="background:${css("--neg")}"></i>Down day</span>
+      <span><i style="background:${css("--s2")}"></i>20-day average</span><span><i style="background:#6250d6"></i>50-day average</span>
+      <span>▲ BUY / ▼ SELL = trend turned up / down</span></div>
+    <div class="tv"><div class="tvlegend"></div></div><div class="muted" style="margin-top:6px">RSI (above 70 = bought heavily, below 30 = sold heavily)</div><div class="tvrsi"></div>`;
+  if (!window.LightweightCharts) { el.innerHTML = `<div class="err">Chart library not loaded.</div>`; return; }
+  const d = await api(`/api/stock/${encodeURIComponent(sym)}/candles`);
+  const up = css("--s3"), down = css("--neg"), text = css("--muted"), grid = css("--line"), bg = css("--panel");
+  const opts = () => ({ autoSize: true, layout: { background: { color: bg }, textColor: text, fontSize: 11 },
+    grid: { vertLines: { color: grid }, horzLines: { color: grid } }, rightPriceScale: { borderColor: grid },
+    timeScale: { borderColor: grid }, crosshair: { mode: 0 } });
+  const box = el.querySelector(".tv"), rbox = el.querySelector(".tvrsi"), leg = el.querySelector(".tvlegend");
+  const chart = LightweightCharts.createChart(box, opts());
+  const cs = chart.addCandlestickSeries({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down, borderVisible: false });
+  cs.setData(d.candles);
+  cs.setMarkers(d.markers.map(m => ({ time: m.time, position: m.position, shape: m.shape, color: m.kind === "buy" ? up : down, text: m.kind === "buy" ? "BUY" : "SELL" })));
+  const vol = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "", lastValueVisible: false, priceLineVisible: false });
+  chart.priceScale("").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  vol.setData(d.volume.map(v => ({ time: v.time, value: v.value, color: (v.up ? up : down) + "66" })));
+  const l20 = chart.addLineSeries({ color: css("--s2"), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  const l50 = chart.addLineSeries({ color: "#6250d6", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  l20.setData(d.sma20); l50.setData(d.sma50);
+  const rc = LightweightCharts.createChart(rbox, opts());
+  const rs = rc.addLineSeries({ color: css("--s1"), lineWidth: 2, priceLineVisible: false });
+  rs.setData(d.rsi);
+  [70, 30].forEach(p => rs.createPriceLine({ price: p, color: css("--zero"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: p === 70 ? "heavy buying" : "heavy selling" }));
+  chart.timeScale().fitContent();
+  chart.timeScale().subscribeVisibleLogicalRangeChange(r => r && rc.timeScale().setVisibleLogicalRange(r));
+  const byTime = Object.fromEntries(d.candles.map(c => [c.time, c])), mk = Object.fromEntries(d.markers.map(m => [m.time, m.text]));
+  const last = d.candles[d.candles.length - 1].time;
+  const show = t => { const c = byTime[t]; if (!c) return;
+    const ch = (c.close / c.open - 1) * 100;
+    leg.innerHTML = `<b>${t}</b> · O ${fmt(c.open)} H ${fmt(c.high)} L ${fmt(c.low)} C <b>${fmt(c.close)}</b> <span class="${cls(ch)}">${pct(ch)}</span>${mk[t] ? ` · <b>${esc(mk[t])}</b>` : ""}`; };
+  show(last);
+  chart.subscribeCrosshairMove(p => show(p.time || last));
+}
+
+function renderAI(r) {
+  const op = r.opinions || {};
+  const one = (name, o) => !o ? `<div><b>${name}</b><div class="muted">not configured</div></div>`
+    : `<div><b>${name}</b> <span class="badge ${esc(o.verdict)}">${esc(o.verdict)}</span> <span class="muted">${o.confidence ?? 0}%${o.seconds ? ` · ${o.seconds}s` : ""}</span><div style="margin-top:4px">${esc(o.summary || "")}</div></div>`;
+  const agree = r.agree === true ? `<span class="pill ok">✅ both AIs agree</span>` : r.agree === false ? `<span class="pill warn">⚠️ AIs disagree</span>` : "";
+  return `<div class="row"><span class="badge ${esc(r.verdict)}">${esc(r.verdict || "?")}</span><span class="muted">${r.confidence ?? 0}% confident</span>${agree}${r.cached_at ? `<span class="muted">saved answer from ${esc(r.cached_at.slice(11, 16))}</span>` : ""}</div>
+    <p style="margin:6px 0">${esc(r.summary || "")}</p>${(r.risks || []).map(x => `<div class="muted">⚠️ ${esc(x)}</div>`).join("")}
+    <div class="ai2">${one("⚡ Groq", op.groq)}${one("🔷 Gemini", op.gemini)}</div>`;
 }
 
 // ------------------------------------------------------------------ header + live events
@@ -258,6 +319,47 @@ function bindBrief() {
     try { await api("/api/brief/run", { method: "POST" }); } catch (e) { alert(e.message); }
     loadPlan();
   };
+}
+
+// ------------------------------------------------------------------ Watchlist (technical + fundamental cards)
+async function loadWatch(refresh) {
+  const el = $("#tab-watch");
+  el.innerHTML = loading("Loading your watchlist (prices, signals, P/E from PSX)… up to 2 minutes the first time");
+  try {
+    const w = await api("/api/watchlist" + (refresh === true ? "?refresh=true" : ""));
+    const n = k => w.stocks.filter(s => s.signal === k).length;
+    el.innerHTML = `<div class="row" style="margin-bottom:12px"><span class="muted">Prices as of ${esc(w.as_of)} · fetched ${esc((w.fetched_at || "").slice(11, 16))} · sorted BUY → SELL → HOLD</span><div class="spacer"></div><button class="btn" id="watchRefresh">🔄 Refresh</button></div>
+      <div class="stats"><div class="stat"><b class="pos">${n("BUY")}</b><span>Buy signals</span></div><div class="stat"><b class="negv">${n("SELL")}</b><span>Sell signals</span></div>
+        <div class="stat"><b>${n("HOLD")}</b><span>Hold</span></div><div class="stat"><b>${w.stocks.length}</b><span>Stocks watched</span></div></div>
+      <div class="wgrid">${w.stocks.map((s, i) => s.error ? `<div class="wcard"><b>${esc(s.symbol)}</b><span class="err">${esc(s.error)}</span></div>` : `
+        <div class="wcard">
+          <div class="top" style="display:flex;gap:8px;align-items:baseline"><b style="font-size:16px">${esc(s.symbol)}</b>${s.held ? `<span class="pill">you own</span>` : ""}
+            <span style="font-variant-numeric:tabular-nums">Rs ${fmt(s.price)}</span><div class="spacer"></div><span class="badge ${esc(s.signal)}">${esc(s.signal)} ${s.score > 0 ? "+" : ""}${s.score}</span></div>
+          <div class="kvh">Technical</div>
+          <div class="kv"><div>Trend<b class="${s.trend === "Up" ? "pos" : "negv"}">${s.trend === "Up" ? "▲ Up" : "▼ Down"}</b></div><div>RSI<b>${fmt(s.rsi, 0)}</b></div>
+            <div>vs 20-day avg<b>${s.chart.length ? (s.price >= s.chart[s.chart.length - 1].sma20 ? "above" : "below") : "–"}</b></div><div>52-week range<b style="font-size:11px">${esc(s.range_52w || "–")}</b></div></div>
+          <div class="kvh">Fundamental</div>
+          <div class="kv"><div>P/E<b>${s.pe ? fmt(s.pe, 1) : "–"}</b></div><div>Value<b>${s.pe ? (s.pe <= 8 ? "cheap" : s.pe >= 18 ? "expensive" : "fair") : "–"}</b></div>
+            <div>YTD<b class="${cls(s.ytd_pct)}">${pct(s.ytd_pct)}</b></div><div>1 year<b class="${cls(s.change_1y_pct)}">${pct(s.change_1y_pct)}</b></div></div>
+          <div id="wc${i}"></div>
+          <div style="font-size:13px">${esc(s.summary)}</div>
+          <details><summary>${s.reasons.length} signs</summary><ul class="signs">${s.reasons.map(([t, tone]) => `<li>${ICON[tone]} ${esc(t)}</li>`).join("")}</ul>
+            <details><summary class="muted">technical details</summary><ul>${s.technical.map(x => `<li class="muted">${esc(x)}</li>`).join("")}</ul></details></details>
+          <div class="row"><button class="btn" data-gem="${esc(s.symbol)}">🤖 AI opinion</button><button class="btn" data-open="${esc(s.symbol)}">📊 Candle chart</button></div>
+          <div class="gem"></div>
+        </div>`).join("")}</div>`;
+    w.stocks.forEach((s, i) => { if (!s.error && s.chart.length > 2) lineChart($("#wc" + i), s.chart, [
+      { key: "close", label: "Price", color: css("--s1"), width: 2.5 }, { key: "sma20", label: "20-day avg", color: css("--s2") }, { key: "sma50", label: "50-day avg", color: css("--s3") }], 220, 600); });
+    $("#watchRefresh").onclick = () => loadWatch(true);
+    el.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openStock(b.dataset.open));
+    el.querySelectorAll("[data-gem]").forEach(b => b.onclick = async () => {
+      const out = b.closest(".wcard").querySelector(".gem"); b.disabled = true; out.innerHTML = `<span class="spin"></span> asking Groq + Gemini…`;
+      try { const r = await api(`/api/stock/${b.dataset.gem}/review`, { method: "POST" });
+        out.innerHTML = renderAI(r);
+      } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+      b.disabled = false;
+    });
+  } catch (e) { el.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
 }
 
 // ------------------------------------------------------------------ 2. Daily model report
@@ -373,18 +475,15 @@ async function openStock(sym, noSwitch) {
         <div class="stat"><b><span class="badge ${esc(d.signal)}">${esc(d.signal)}</span></b><span>Signal · score ${d.score > 0 ? "+" : ""}${d.score}</span></div>
         <div class="stat"><b>${d.pe ? fmt(d.pe, 1) : "–"}</b><span>P/E (price vs profits)</span></div>
         <div class="stat"><b class="${cls(d.change_1y_pct)}">${pct(d.change_1y_pct)}</b><span>1-year change</span></div></div>
-      <div class="card"><h2>Price, last ${d.chart.length} trading days</h2><div id="priceChart"></div></div>
+      <div class="card"><h2>${esc(d.symbol)} — daily candles (last year)</h2><div id="priceChart"></div></div>
       <div class="grid"><div class="card"><h2>In simple words</h2><p style="margin-top:0">${esc(d.summary)}</p><ul class="signs">${d.reasons.map(([t, tone]) => `<li>${ICON[tone]} ${esc(t)}</li>`).join("")}</ul>
-          <button class="btn" id="askGemini">🤖 Ask Gemini for a second opinion</button><div id="geminiOut" style="margin-top:8px"></div></div>
+          <button class="btn" id="askGemini">🤖 Ask AI (Groq + Gemini)</button><div id="geminiOut" style="margin-top:8px"></div></div>
         <div class="card"><h2>Latest company announcements</h2><ul style="padding-left:18px;margin:0">${d.announcements.map(a => `<li>${esc(a.date)}: ${a.pdf ? `<a href="${esc(a.pdf)}" target="_blank">${esc(a.title)}</a>` : esc(a.title)}</li>`).join("") || "<li class='muted'>none</li>"}</ul></div></div>`;
-    lineChart($("#priceChart"), d.chart, [
-      { key: "close", label: "Price", color: css("--s1"), width: 2.5 },
-      { key: "sma20", label: "20-day average", color: css("--s2") },
-      { key: "sma50", label: "50-day average", color: css("--s3") }]);
+    candleChart($("#priceChart"), d.symbol).catch(e => $("#priceChart").innerHTML = `<span class="err">${esc(e.message)}</span>`);
     $("#askGemini").onclick = async ev => {
-      ev.target.disabled = true; $("#geminiOut").innerHTML = `<span class="spin"></span> asking Gemini…`;
+      ev.target.disabled = true; $("#geminiOut").innerHTML = `<span class="spin"></span> asking Groq and Gemini at the same time…`;
       try { const r = await api(`/api/stock/${d.symbol}/review`, { method: "POST" });
-        $("#geminiOut").innerHTML = `<div><span class="badge ${esc(r.verdict)}">${esc(r.verdict || "?")}</span> <span class="muted">${r.confidence ?? 0}% confident</span></div><p>${esc(r.summary)}</p>${(r.risks || []).map(x => `<div class="muted">⚠️ ${esc(x)}</div>`).join("")}`;
+        $("#geminiOut").innerHTML = renderAI(r);
       } catch (e) { $("#geminiOut").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
       ev.target.disabled = false;
     };

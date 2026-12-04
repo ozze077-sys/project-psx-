@@ -73,34 +73,14 @@ def get_quote(symbol: str) -> dict:
 
 # ---------------------------------------------------------------- market-wide data
 def load_market() -> pd.DataFrame:
-    """Every stock, every cached trading day: columns date, symbol, sector, name, open, high, low, close, volume."""
+    """Every stock, every trading day: date, symbol, sector, name, open, high, low, close, volume.
+
+    New PSX daily files are imported into SQLite (psx.db) once; reads come from the database.
+    """
+    from . import db
     _ensure_daily_files()
-    files = sorted(MKT_DIR.glob("*.lis"))
-    # Parsing ~500 text files is slow; keep one combined copy and rebuild only when files change.
-    cache = MKT_DIR.parent / "market.pkl"
-    key = f"{len(files)}|{files[-1].name if files else ''}"
-    if cache.exists():
-        try:
-            saved_key, df = pd.read_pickle(cache)
-            if saved_key == key:
-                return df
-        except Exception:
-            pass
-    rows = []
-    for f in files:
-        for line in f.read_text(encoding="latin1").splitlines():
-            p = line.split("|")
-            if len(p) > 8 and p[7]:
-                try:
-                    rows.append((dt.datetime.strptime(p[0], "%d%b%Y"), p[1].strip(), p[2].strip(),
-                                 p[3].strip(), float(p[4] or 0), float(p[5] or 0), float(p[6] or 0),
-                                 float(p[7]), float(p[8] or 0)))
-                except ValueError:
-                    pass
-    df = pd.DataFrame(rows, columns=["date", "symbol", "sector", "name", "open", "high", "low", "close", "volume"])
-    df = df[df["close"] > 0]
-    pd.to_pickle((key, df), cache)
-    return df
+    db.sync_prices(sorted(MKT_DIR.glob("*.lis")))
+    return db.load_market()
 
 
 def sector_names() -> dict:
@@ -159,7 +139,11 @@ def get_history(symbol: str) -> pd.DataFrame:
     Tries the PSX JSON endpoint first; if PSX changes it, falls back to opening the
     company page in a headless browser and capturing the chart's data request.
     """
-    df = _history_from_daily_files(symbol)
+    from . import db
+    _ensure_daily_files()
+    db.sync_prices(sorted(MKT_DIR.glob("*.lis")))
+    df = db.history(symbol)[["close", "volume"]]
+    df = df[df["close"] > 0]
     if len(df) >= 30:
         return df
     return _history_via_browser(symbol)  # fallback (needs: python -m playwright install chromium)

@@ -117,9 +117,21 @@ def main():
                     akd.place_order(s.action, s.symbol, qty, round(s.price, 2))
 
     elif a.cmd == "order":
-        from psx_bot.broker_akd import AKDTrade
-        with AKDTrade(cfg) as akd:
-            akd.place_order(a.side, a.symbol.upper(), a.qty, a.price)
+        # Task for the bot: open Trade Cast + log in if needed, place the order through Trade Cast with
+        # real-value checks, then report what Trade Cast's own log says (FILLED / QUEUED / REJECTED).
+        from psx_bot.broker_akd import check_risk, RiskError
+        from psx_bot.secrets import load_env
+        from psx_bot import tradecast
+        load_env()
+        side, sym = a.side.upper(), a.symbol.upper()
+        try:
+            check_risk(side, sym, a.qty, a.price, cfg)   # budget, daily limit, market hours, holdings
+        except RiskError as e:
+            print(f"BLOCKED by safety limits: {e}"); return
+        if not tradecast.start():
+            print("Could not open / log in to Trade Cast - order not placed."); return
+        ok, msg = tradecast.prepare_order(side, sym, a.qty, a.price, send=True)
+        print(("✅ " if ok else "❌ ") + msg)
 
     elif a.cmd == "record":
         subprocess.run([sys.executable, "-m", "playwright", "codegen", cfg["akd"]["url"]])

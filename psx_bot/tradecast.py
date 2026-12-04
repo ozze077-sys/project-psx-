@@ -262,6 +262,45 @@ def _bring_to_front(hwnd):
     return _owned_by(u.GetForegroundWindow(), hwnd)
 
 
+class NotInFront(RuntimeError):
+    pass
+
+
+def _owned_by(fg, hwnd):
+    """True if fg is the order window or a popup owned by it (e.g. its scrip drop-down)."""
+    u = ctypes.windll.user32
+    w = fg
+    for _ in range(5):
+        if not w:
+            return False
+        if w == hwnd:
+            return True
+        w = u.GetWindow(w, 4)  # GW_OWNER
+    return False
+
+
+def _describe(h):
+    u = ctypes.windll.user32
+    t, c = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+    u.GetWindowTextW(h, t, 256); u.GetClassNameW(h, c, 256)
+    pid = wintypes.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    return f"hwnd={h} title='{t.value}' class='{c.value}' pid={pid.value}"
+
+
+def _guard(hwnd):
+    """Refuse to send any real key/mouse input unless the Trade Cast order window is in front.
+    If it slipped behind, try (up to 3 times) to bring it back first."""
+    import time
+    u = ctypes.windll.user32
+    for _ in range(3):
+        if hwnd is not None and _owned_by(u.GetForegroundWindow(), hwnd):
+            return
+        _bring_to_front(hwnd)
+        time.sleep(0.3)
+    raise NotInFront(f"Order window is not in front (front: {_describe(u.GetForegroundWindow())}) "
+                     f"- stopped before sending any keys/clicks")
+
+
 def _click_node(node, hwnd, double=False):
     """Real mouse click in the middle of a control (screen coordinates come from the bridge)."""
     import time
@@ -317,6 +356,84 @@ def _status(info):
     return msgs[0] if msgs else ""
 
 
+def _spin_value(jab, info, label):
+    """The REAL value held by the spinner under `label` (AccessibleValue), not the displayed text."""
+    lab = next((ci for _, ci in info if ci.role == "label" and ci.name == label and ci.x >= 0), None)
+    for n, ci in info:
+        if lab and ci.role == "spinbox" and abs(ci.x - lab.x) <= 8 and 0 < ci.y - lab.y <= 40:
+            try:
+                return str(jab.get_current_accessible_value_from_context(n.context)).strip()
+            except Exception:
+                return None
+    return None
+
+
+def order_log(since_hhmmss=None, jab=None):
+    """Trade Cast's own message log lines (order queued / filled / rejected), newest last."""
+    from JABWrapper.context_tree import ContextTree
+    jab = jab or start_bridge()
+    attach(jab, "akdtrade.com")
+    best = []
+    for n in ContextTree(jab):
+        if n.context_info.role != "table":
+            continue
+        try:
+            _, rows = read_table(jab, n, max_rows=500)
+        except Exception:
+            continue
+        lines = [r[0] for r in rows if r and str(r[0]).startswith("PKT")]
+        if len(lines) > len(best):
+            best = lines
+    if since_hhmmss:
+        best = [l for l in best if l[4:12] >= since_hhmmss]
+    return best
+
+
+def verify_order(symbol, qty, side, since_hhmmss, jab=None, wait_s=20):
+    """Read Trade Cast's log to see what really happened to the order we just sent."""
+    import time
+    want = f"{int(qty):02d} {symbol.upper()}"
+    verb = "Bought" if side.upper() == "BUY" else "Sold"
+    seen = []
+    for _ in range(max(1, wait_s // 4)):
+        seen = [l for l in order_log(since_hhmmss, jab) if symbol.upper() in l.upper()]
+        if any(verb in l and want in l for l in seen):
+            return "FILLED", seen
+        if any(k in l.lower() for l in seen for k in ("reject", "error", "insufficient", "invalid")):
+            return "REJECTED", seen
+        if any("Queued" in l and want in l for l in seen):
+            status = "QUEUED"
+        time.sleep(4)
+    if any("Queued" in l and want in l for l in seen):
+        return "QUEUED (waiting for a seller/buyer at your price)", seen
+    if any(symbol.upper() in l and f" {symbol.upper()} " in l and want not in l for l in seen):
+        return "WRONG QUANTITY - check Trade Cast now", seen
+    return "NOT CONFIRMED - no matching line in Trade Cast's log", seen
+
+
+def _select_watch_row(jab, symbol):
+    """Select `symbol`'s row in the visible watch table (Access Bridge selection, no mouse/keys)."""
+    from JABWrapper.context_tree import ContextTree
+    for n in ContextTree(jab):
+        ci = n.context_info
+        if ci.role != "table" or ci.x < 0:      # visible tables only
+            continue
+        try:
+            hd, rows = read_table(jab, n, max_rows=400)
+        except Exception:
+            continue
+        if "Scrip" not in hd:
+            continue
+        col = hd.index("Scrip")
+        for r, row in enumerate(rows):
+            if len(row) > col and row[col].strip().upper() == symbol.upper():
+                ti = jab.get_accessible_table_info(n.context)
+                jab.clear_accessible_selection_from_context(n.context)
+                jab.add_accessible_selection_from_context(n.context, r * ti.columnCount + col)
+                return True
+    return False
+
+
 def prepare_order(side, symbol, qty, price, send=False, jab=None):
     """Open Trade Cast's Buy/Sell window and fill scrip, volume and limit price.
 
@@ -337,6 +454,10 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
     time.sleep(1)
 
     attach(jab, "akdtrade.com")
+    # Select the stock's row in a watch table first: the Buy/Sell window opens on the selected
+    # stock, so no typing into the order window is needed (typing there is unreliable).
+    selected = _select_watch_row(jab, symbol)
+    print(f"  watch-row selection for {symbol}: {'ok' if selected else 'not found in a visible watch'}")
     menu = next(n for n in ContextTree(jab)
                 if n.context_info.role == "menu item" and n.context_info.name == side.title())
     acts = menu.get_actions()
@@ -387,29 +508,85 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
         return False, (f"Trade Cast did not load {symbol} (window still says '{title}', "
                        f"expected '{name}') - window closed, nothing sent")
 
-    # 2. Volume and limit price
-    jab.set_text_contents(_field_under(info, "Volume").context, str(int(qty)))
-    jab.set_text_contents(_field_under(info, "Price").context, f"{float(price):.2f}")
-    time.sleep(0.5)
+    # 2. Volume and limit price. Setting the text alone does NOT change what Trade Cast sends (01-Dec bug):
+    #    the value must be COMMITTED (notify-field-accept = pressing Enter), and we verify the spinner's
+    #    real model value through AccessibleValue - not the displayed text.
+    def _commit(node):
+        if "notify-field-accept" in (node.get_actions() or []):
+            node.do_action("notify-field-accept")
+
+    vol_txt, px_txt = _field_under(info, "Volume"), _field_under(info, "Price")
+    jab.set_text_contents(vol_txt.context, str(int(qty))); _commit(vol_txt)
+    jab.set_text_contents(px_txt.context, f"{float(price):.2f}"); _commit(px_txt)
+    time.sleep(0.6)
     info = [(n, n.context_info) for n in ContextTree(jab)]
-    got_qty = _text(_field_under(info, "Volume")).strip()
+    got_qty = _spin_value(jab, info, "Volume")
     got_px = _text(_field_under(info, "Price")).strip()
-    summary = f"{side} {qty} {symbol} @ {price} | window: '{title}' | fields: volume={got_qty} price={got_px}"
+    summary = f"{side} {qty} {symbol} @ {price} | window: '{title}' | real volume={got_qty} price={got_px}"
 
     if not send:
         return True, "TEST MODE - filled, NOT sent (no PIN, Send not clicked). " + summary
 
-    # 3. Live: PIN + Send Order
+    # 3. Live: final checks on the REAL values (spinner model, window title), then PIN + Send Order.
+    #    (01-Dec: the old check read the displayed text and passed, but Trade Cast sent volume 1.)
+    def _f(x):
+        try:
+            return float(str(x).replace(",", ""))
+        except ValueError:
+            return None
+    title_now = next((t for h, t in _order_windows(jab) if h == hwnd), "")
+    problems = []
+    if _f(got_qty) != float(int(qty)):
+        problems.append(f"volume shows {got_qty!r}")
+    if _f(got_px) is None or abs(_f(got_px) - float(price)) > 0.001:
+        problems.append(f"price shows {got_px!r}")
+    if not title_now.upper().startswith(side.upper() + " ("):
+        problems.append(f"window is {title_now!r}")
+    name_first = ((company_name(symbol) or "").split() or [""])[0].lower()
+    if name_first and name_first not in title_now.lower():
+        problems.append(f"window does not name {company_name(symbol)!r}")
+    if problems:
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        return False, "NOT SENT - final check failed: " + "; ".join(problems)
+
     load_env()
     pin = os.getenv("AKD_PIN")
     if not pin:
-        return False, "AKD_PIN not set in .env - order not sent. " + summary
+        return False, "AKD_PIN not set - order not sent. " + summary
     jab.set_text_contents(_field_under(info, "PIN").context, pin)
+    before = {h for _, h, _ in java_windows(jab)}
+    import datetime as _dt
+    sent_at = _dt.datetime.now().strftime("%H:%M:%S")
     btn = next(n for n, ci in info if ci.role == "push button" and ci.name == "Send Order")
-    btn.click()
-    time.sleep(2)
+    acts = btn.get_actions()
+    btn.do_action(acts[0]) if acts else btn.click()
+    time.sleep(2.5)
+
+    # A confirmation dialog may appear: confirm ONLY if it is about this exact order.
+    notes = []
+    for _, h, t in java_windows(jab):
+        if h in before or not t or "akdtrade.com" in t:
+            continue
+        _switch_hwnd(jab, h)
+        dn = [(n, n.context_info) for n in ContextTree(jab)]
+        msg = " ".join(ci.name for _, ci in dn if ci.name and ci.role in ("label", "text", "option pane")).strip()
+        notes.append(f"{t}: {msg[:200]}")
+        m = msg.upper()
+        if symbol.upper() in m and side.upper() in m and str(int(qty)) in m:
+            yes = next((n for n, ci in dn if ci.role == "push button" and (ci.name or "").strip().lower() in ("yes", "ok", "confirm")), None)
+            if yes:
+                a = yes.get_actions(); yes.do_action(a[0]) if a else yes.click()
+                notes.append("confirmed")
+                time.sleep(2)
+    _switch_hwnd(jab, hwnd) if any(h == hwnd for h, _ in _order_windows(jab)) else None
     info = [(n, n.context_info) for n in ContextTree(jab)] if _order_windows(jab) else []
-    return True, f"SENT. {summary} | status: {_status(info) or 'window closed'}"
+    # Never claim success without Trade Cast's own log confirming it.
+    result, lines = verify_order(symbol, qty, side, sent_at, jab)
+    for h, _ in _order_windows(jab):
+        ctypes.windll.user32.PostMessageW(h, 0x0010, 0, 0)
+    return result.startswith(("FILLED", "QUEUED")), (
+        f"{result}. {summary}" + (f" | dialogs: {' / '.join(notes)}" if notes else "")
+        + " | Trade Cast log: " + " || ".join(lines[-6:] or ["(no lines yet)"]))
 
 
 if __name__ == "__main__":
