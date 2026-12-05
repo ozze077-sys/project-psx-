@@ -28,9 +28,13 @@ export function CountUp({ value, decimals = 0, prefix = "", suffix = "" }: { val
 // ------------------------------------------------------------------ ticker tape
 export function Ticker() {
   const q = useQuery({ queryKey: ["watchlist", 0], queryFn: () => api<{ stocks: WatchStock[] }>("/api/watchlist"), staleTime: 300_000 });
-  const items = (q.data?.stocks || []).filter(s => !s.error);
+  const lv = useQuery({ queryKey: ["live"], queryFn: () => api("/api/live"), refetchInterval: 15000 });
+  const liveFresh = lv.data?.updated_at && Date.now() - new Date(lv.data.updated_at).getTime() < 180_000;
+  const liveMap: Record<string, any> = liveFresh ? Object.fromEntries(lv.data.prices.map((p: any) => [p.symbol, p])) : {};
+  const items = (q.data?.stocks || []).filter(s => !s.error).map(s => liveMap[s.symbol] ? { ...s, price: liveMap[s.symbol].price, _pct: liveMap[s.symbol].pct } : s);
   if (!items.length) return <div className="h-9 border-b border-line" />;
-  const change = (s: WatchStock) => {
+  const change = (s: WatchStock & { _pct?: number }) => {
+    if (s._pct != null) return s._pct;
     const c = s.chart; if (c.length < 2 || c[c.length - 2].close == null) return null;
     return ((c[c.length - 1].close! / c[c.length - 2].close! - 1) * 100);
   };
@@ -44,7 +48,8 @@ export function Ticker() {
     );
   });
   return (
-    <div className="ticker overflow-hidden border-b border-line bg-bg2/40 py-2">
+    <div className="ticker relative overflow-hidden border-b border-line bg-bg2/40 py-2">
+      {liveFresh && <span className="absolute left-0 top-0 z-10 flex h-full items-center bg-bg2 pl-3 pr-2"><span className="rounded bg-up px-1.5 py-0.5 text-[10px] font-bold text-white">LIVE</span></span>}
       <div className="ticker-track">{row}{row}</div>
     </div>
   );
@@ -52,7 +57,7 @@ export function Ticker() {
 
 // ------------------------------------------------------------------ command palette (Ctrl+K)
 const PAGES = [["plan", "Today's plan"], ["watchlist", "Watchlist"], ["report", "Model report"], ["portfolio", "Portfolio"],
-  ["stock", "Stock analysis"], ["track", "Track record"], ["settings", "Settings"]];
+  ["stock", "Stock analysis"], ["track", "Track record"], ["bots", "Trading bots"], ["research", "Research desk"], ["settings", "Settings"]];
 
 export function CommandPalette() {
   const [open, setOpen] = useState(false);

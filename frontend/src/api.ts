@@ -22,6 +22,7 @@ export interface Status {
   brief_running: boolean;
   auto: { auto_at: string; last_run: string | null; last_run_by: string | null; running: boolean; last_error: string | null };
   changed?: boolean;
+  session?: { state: string; label: string; is_open: boolean; until: string; until_what: string; countdown: string };
 }
 
 export interface WatchStock {

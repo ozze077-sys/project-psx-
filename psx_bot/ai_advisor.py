@@ -60,6 +60,8 @@ def _groq(prompt):
                               json={"model": GROQ_MODEL, "temperature": 0.2,
                                     "response_format": {"type": "json_object"},
                                     "messages": [{"role": "user", "content": prompt}]})
+            from .ai_pool import record
+            record("groq", GROQ_MODEL, r)
             if r.status_code in (429, 500, 503):
                 time.sleep(2 * (attempt + 1))
                 continue
@@ -73,29 +75,47 @@ def _groq(prompt):
     return {"verdict": "?", "confidence": 0, "summary": "Groq unavailable", "risks": [], "model": "Groq"}
 
 
+def _gemini_keys():
+    """Gemini key 1, then key 2 (GEMINI_API_KEY_2) - key 2 takes over when key 1 hits its quota."""
+    from .ai_pool import _key
+    return [k for k in (_key("gemini"), _key("gemini2")) if k]
+
+
 def _gemini(prompt, cfg):
-    key = os.getenv("GEMINI_API_KEY")
+    keys = _gemini_keys()
     ai = cfg.get("ai") or {}
-    if not key or not ai.get("enabled", True):
+    if not keys or not ai.get("enabled", True):
         return None
     t = time.time()
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
     models = [ai.get("model", "gemini-flash-lite-latest"), ai.get("fallback_model", "gemini-flash-latest")]
-    for attempt in range(4):
-        model = models[min(attempt // 2, 1)]
-        try:
-            r = requests.post(GEMINI_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=120)
-            if r.status_code in (429, 500, 503):
-                time.sleep(2 * (attempt + 1))
-                continue
-            r.raise_for_status()
-            d = _parse(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-            if d:
-                d.update(model=f"Gemini {model}", seconds=round(time.time() - t, 1))
-                return d
-        except Exception:
-            break
+    for n, key in enumerate(keys, 1):
+        quota_hit = False
+        for attempt in range(4):
+            model = models[min(attempt // 2, 1)]
+            try:
+                r = requests.post(GEMINI_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=120)
+                from .ai_pool import record
+                record("gemini" if n == 1 else "gemini2", model, r)
+                if r.status_code == 429:                   # this key's quota is used up -> try the next key
+                    quota_hit = True
+                    if attempt >= 1:
+                        break
+                    time.sleep(2)
+                    continue
+                if r.status_code in (500, 503):
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                r.raise_for_status()
+                d = _parse(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                if d:
+                    d.update(model=f"Gemini {model}" + (f" (key {n})" if n > 1 else ""), seconds=round(time.time() - t, 1))
+                    return d
+            except Exception:
+                break
+        if not quota_hit and n == 1:
+            continue                                       # other error on key 1 - still worth trying key 2
     return {"verdict": "?", "confidence": 0, "summary": "Gemini unavailable", "risks": [], "model": "Gemini"}
 
 
@@ -129,6 +149,11 @@ def review(sig, quote, history, cfg, use_cache=True) -> dict | None:
     with ThreadPoolExecutor(2) as ex:
         fg, fm = ex.submit(_groq, prompt), ex.submit(_gemini, prompt, cfg)
         groq, gemini = fg.result(), fm.result()
+    if not groq or groq.get("verdict") not in ("BUY", "SELL", "HOLD"):       # Groq out of quota -> use the pool
+        from . import ai_pool
+        alt = ai_pool.chat_json(prompt, role="analysis", exclude=("groq", "gemini"))
+        if alt and alt.get("verdict") in ("BUY", "SELL", "HOLD"):
+            groq = alt
     if groq is None and gemini is None:
         return None
     out = combine(groq, gemini)

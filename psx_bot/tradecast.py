@@ -14,6 +14,7 @@ from ctypes import byref, wintypes
 
 JAB_DLL = r"C:\Program Files\Java\jre1.8.0_491\bin\WindowsAccessBridge-64.dll"
 MAIN_TITLE = "Trade Cast"
+LOG = print          # bots replace this with their timestamped activity log
 
 
 def start_bridge():
@@ -434,7 +435,143 @@ def _select_watch_row(jab, symbol):
     return False
 
 
-def prepare_order(side, symbol, qty, price, send=False, jab=None):
+# ------------------------------------------------------------------ fast, long-lived session
+class TradeCastSession:
+    """Maps the Trade Cast main window ONCE (skipping the thousands of table cells) and remembers the
+    controls the bot needs: menu items, watch tables, the message log. A full ContextTree walk takes
+    ~40 s (8,500 nodes); this index takes ~5 s once, then every action is well under a second."""
+
+    SKIP = {"table", "list", "tree", "text", "label", "push button", "separator", "icon", "check box", "radio button"}
+
+    def __init__(self, jab=None):
+        import threading
+        self.jab = jab or start_bridge()
+        self.lock = threading.RLock()
+        self.title = attach(self.jab, "akdtrade.com")
+        self.reindex()
+
+    def reindex(self):
+        import time
+        t = time.time()
+        jab, nodes = self.jab, []
+
+        def walk(ctx, limit=5000):
+            info = jab.get_context_info(ctx)
+            nodes.append((ctx, info))
+            if info.role in self.SKIP or len(nodes) > limit:
+                return
+            for i in range(info.childrenCount):
+                try:
+                    walk(jab.get_child_context(ctx, i))
+                except Exception:
+                    pass
+
+        walk(jab.context)
+        self.menu = {i.name: c for c, i in nodes if i.role == "menu item" and i.name}
+        self.watch, self.msg = [], None
+        best = -1
+        for c, i in nodes:
+            if i.role != "table":
+                continue
+            try:
+                ti = jab.get_accessible_table_info(c)
+            except Exception:
+                continue
+            if ti.columnCount == 1 and ti.rowCount > best:
+                self.msg, best = c, ti.rowCount
+            elif ti.columnCount > 5:
+                try:
+                    hi = jab.get_accessible_table_column_header(c)
+                    heads = [_cell(jab, hi.accessibleTable, 0, k) for k in range(hi.columnCount)]
+                except Exception:
+                    heads = []
+                if "Scrip" in heads:
+                    self.watch.append((c, heads.index("Scrip"), i.x >= 0))
+        self.indexed_in = round(time.time() - t, 2)
+        return self
+
+    def _node(self, ctx):
+        from JABWrapper.context_tree import ContextNode
+        return ContextNode(self.jab, ctx, self.lock, parse_children=False)
+
+    def open_menu(self, name):
+        n = self._node(self.menu[name])
+        acts = n.get_actions()
+        n.do_action(acts[0]) if acts else n.click()
+
+    def select_symbol(self, symbol):
+        """Find the stock in a watch table by reading ONLY the Scrip column, then select that row."""
+        jab = self.jab
+        for ctx, col, visible in sorted(self.watch, key=lambda w: not w[2]):   # visible tables first
+            ti = jab.get_accessible_table_info(ctx)
+            for r in range(min(ti.rowCount, 400)):
+                if _cell(jab, ti.accessibleTable, r, col).strip().upper() == symbol.upper():
+                    jab.clear_accessible_selection_from_context(ctx)
+                    jab.add_accessible_selection_from_context(ctx, r * ti.columnCount + col)
+                    return True
+        return False
+
+    def live_prices(self):
+        """Live prices straight from Trade Cast's watch tables (its real-time feed), by symbol."""
+        jab, out = self.jab, {}
+        want = ["Scrip", "Last Price", "Change", "%Change", "Total Volume", "L trd Time", "Buy", "Sell", "Market"]
+
+        def num(x):
+            try:
+                return float(str(x).replace(",", ""))
+            except (ValueError, TypeError):
+                return None
+        for ctx, _, _ in self.watch:
+            try:
+                hi = jab.get_accessible_table_column_header(ctx)
+                heads = [_cell(jab, hi.accessibleTable, 0, k) for k in range(hi.columnCount)]
+                ti = jab.get_accessible_table_info(ctx)
+            except Exception:
+                continue
+            cols = {h: heads.index(h) for h in want if h in heads}
+            if "Scrip" not in cols or "Last Price" not in cols:
+                continue
+            for r in range(min(ti.rowCount, 300)):
+                row = {h: _cell(jab, ti.accessibleTable, r, c).strip() for h, c in cols.items()}
+                sym = row.get("Scrip", "").upper()
+                if not sym or sym in out or row.get("Market", "REG") not in ("REG", ""):
+                    continue
+                price = num(row.get("Last Price"))
+                if price:
+                    out[sym] = {"price": price, "change": num(row.get("Change")), "pct": num(row.get("%Change")),
+                                "volume": num(row.get("Total Volume")), "bid": num(row.get("Buy")),
+                                "ask": num(row.get("Sell")), "ltt": row.get("L trd Time")}
+        return out
+
+    def log_tail(self, n=15, since_hhmmss=None):
+        """Last n lines of Trade Cast's message log (order queued / filled / rejected...)."""
+        if self.msg is None:
+            return []
+        ti = self.jab.get_accessible_table_info(self.msg)
+        lines = [_cell(self.jab, ti.accessibleTable, r, 0) for r in range(max(0, ti.rowCount - n), ti.rowCount)]
+        lines = [l for l in lines if l.startswith("PKT")]
+        return [l for l in lines if not since_hhmmss or l[4:12] >= since_hhmmss]
+
+    def verify(self, symbol, qty, side, since_hhmmss, wait_s=25):
+        """Poll the log tail until Trade Cast reports what happened to our order."""
+        import time
+        want, verb = f"{int(qty):02d} {symbol.upper()}", ("Bought" if side.upper() == "BUY" else "Sold")
+        seen, end = [], time.time() + wait_s
+        while time.time() < end:
+            seen = [l for l in self.log_tail(25, since_hhmmss) if symbol.upper() in l.upper()]
+            if any(verb in l and want in l for l in seen):
+                return "FILLED", seen
+            if any(k in l.lower() for l in seen for k in ("reject", "error", "insufficient", "invalid")):
+                return "REJECTED", seen
+            time.sleep(1.5)
+        if any("Queued" in l and want in l for l in seen):
+            return "QUEUED (waiting for a seller/buyer at your price)", seen
+        if seen:
+            return "CHECK TRADE CAST - order lines found but quantity does not match", seen
+        return "NOT CONFIRMED - nothing in Trade Cast's log", seen
+
+
+def prepare_order(side, symbol, qty, price, send=False, jab=None, session=None):
     """Open Trade Cast's Buy/Sell window and fill scrip, volume and limit price.
 
     send=False (test mode): leaves the filled window open for you to look at - PIN is NOT entered
@@ -447,21 +584,22 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
 
     side = side.upper()
     assert side in ("BUY", "SELL")
-    jab = jab or start_bridge()
+    session = session or TradeCastSession(jab)
+    jab = session.jab
 
     for h, _ in _order_windows(jab):  # close any half-filled order windows first
         ctypes.windll.user32.PostMessageW(h, 0x0010, 0, 0)
-    time.sleep(1)
+    time.sleep(0.5)
 
     attach(jab, "akdtrade.com")
     # Select the stock's row in a watch table first: the Buy/Sell window opens on the selected
     # stock, so no typing into the order window is needed (typing there is unreliable).
-    selected = _select_watch_row(jab, symbol)
-    print(f"  watch-row selection for {symbol}: {'ok' if selected else 'not found in a visible watch'}")
-    menu = next(n for n in ContextTree(jab)
-                if n.context_info.role == "menu item" and n.context_info.name == side.title())
-    acts = menu.get_actions()
-    menu.do_action(acts[0]) if acts else menu.click()
+    selected = session.select_symbol(symbol)
+    LOG(f"selected {symbol} in the watch list" if selected else f"{symbol} not found in any watch list")
+    if not selected:
+        return False, f"{symbol} is not in any Trade Cast watch list - add it to a watch first. Nothing sent."
+    LOG(f"opening Order -> {side.title()} window")
+    session.open_menu(side.title())
 
     win = None
     for _ in range(15):
@@ -473,6 +611,7 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
     if not win:
         return False, "Order window did not open"
     hwnd, title0 = win
+    LOG(f"order window opened: {title0}")
     _switch_hwnd(jab, hwnd)
     info = [(n, n.context_info) for n in ContextTree(jab)]
 
@@ -523,6 +662,7 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
     got_qty = _spin_value(jab, info, "Volume")
     got_px = _text(_field_under(info, "Price")).strip()
     summary = f"{side} {qty} {symbol} @ {price} | window: '{title}' | real volume={got_qty} price={got_px}"
+    LOG(f"filled form: real volume={got_qty}, price={got_px}")
 
     if not send:
         return True, "TEST MODE - filled, NOT sent (no PIN, Send not clicked). " + summary
@@ -553,10 +693,12 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
     pin = os.getenv("AKD_PIN")
     if not pin:
         return False, "AKD_PIN not set - order not sent. " + summary
+    LOG("all checks passed - entering PIN")
     jab.set_text_contents(_field_under(info, "PIN").context, pin)
     before = {h for _, h, _ in java_windows(jab)}
     import datetime as _dt
     sent_at = _dt.datetime.now().strftime("%H:%M:%S")
+    LOG(f"clicking Send Order at {sent_at}")
     btn = next(n for n, ci in info if ci.role == "push button" and ci.name == "Send Order")
     acts = btn.get_actions()
     btn.do_action(acts[0]) if acts else btn.click()
@@ -581,7 +723,10 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None):
     _switch_hwnd(jab, hwnd) if any(h == hwnd for h, _ in _order_windows(jab)) else None
     info = [(n, n.context_info) for n in ContextTree(jab)] if _order_windows(jab) else []
     # Never claim success without Trade Cast's own log confirming it.
-    result, lines = verify_order(symbol, qty, side, sent_at, jab)
+    attach(jab, "akdtrade.com")
+    LOG("reading Trade Cast's own log for the result...")
+    result, lines = session.verify(symbol, qty, side, sent_at)
+    LOG(f"Trade Cast says: {result}")
     for h, _ in _order_windows(jab):
         ctypes.windll.user32.PostMessageW(h, 0x0010, 0, 0)
     return result.startswith(("FILLED", "QUEUED")), (

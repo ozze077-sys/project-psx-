@@ -21,14 +21,9 @@ class RiskError(Exception):
 
 
 def market_open(now=None) -> bool:
-    """PSX regular session (PKT). Mon-Thu 09:30-15:30, Fri 09:15-16:30 (incl. break)."""
-    now = now or dt.datetime.now()
-    wd, t = now.weekday(), now.time()
-    if wd < 4:
-        return dt.time(9, 30) <= t <= dt.time(15, 30)
-    if wd == 4:
-        return dt.time(9, 15) <= t <= dt.time(16, 30)
-    return False
+    """True only while PSX is in OPEN trading (official timetable incl. Friday sessions) - see market_hours."""
+    from .market_hours import market_open as _open
+    return _open(now)
 
 
 def _orders_today() -> int:

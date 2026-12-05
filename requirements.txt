@@ -8,3 +8,4 @@ uvicorn[standard]
 java-access-bridge-wrapper
 six
 orjson
+youtube-transcript-api

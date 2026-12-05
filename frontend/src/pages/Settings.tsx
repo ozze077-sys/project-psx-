@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { api, post } from "../api";
 import { Button, Card, ErrorBox, Loading, Spinner } from "../components/ui";
+import { AIProviders } from "../components/AIProviders";
+import { KeyRack } from "../components/KeyRack";
 
 type Pos = { symbol: string; qty: number | string; avg_cost: number | string | null };
 
@@ -60,6 +62,8 @@ export default function Settings(_: any) {
           <Button primary onClick={save} disabled={busy}>{busy ? <Spinner /> : <Save className="h-4 w-4" />}Save</Button>
         </div>
       </Card>
+      <KeyRack />
+      <AIProviders />
       {db.data && (
         <Card title="Local database (SQLite)">
           <div className="num grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">

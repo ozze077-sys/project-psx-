@@ -18,6 +18,8 @@
   --violet: #9085e9;
   --warn: #f2c14e;
   --glow: rgba(57, 135, 229, 0.18);
+  --logo-ink: #eef0f4;
+  --logo-gap: #0e121a;
   color-scheme: dark;
 }
 :root.light {
@@ -36,6 +38,8 @@
   --violet: #6250d6;
   --warn: #9a6a00;
   --glow: rgba(42, 120, 214, 0.12);
+  --logo-ink: #303030;
+  --logo-gap: #eef1f5;
   color-scheme: light;
 }
 

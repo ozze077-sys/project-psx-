@@ -1,0 +1,353 @@
+{
+ "overview": "The AKD Trade Cast terminal and its mobile counterparts (AKD TradePro) allow investors to monitor Pakistan Stock Exchange (PSX) indices, manage watchlists, and execute trades in regular or futures markets. Operating the terminal requires strict adherence to session timing, price locks, and a two-level security verification protocol involving a password and a 4-digit transaction PIN. Both beginner investors and automated bots must account for market states, precise order parameters, and automated PIN handling to avoid order rejections.",
+ "how_to": [
+  {
+   "task": "log in and create a transaction PIN",
+   "steps": [
+    "Open the Trade Cast desktop application or mobile app.",
+    "Enter your User ID and password carefully (using jumping characters on desktop if prompted).",
+    "Go to the File or Settings menu and select 'Create Pin' or 'Change PIN'.",
+    "Click 'Get Pass Code' or 'Don't have a pass', then enter your User ID, Email Address, and Mobile Number (using the country code format '92' without leading zeros or plus signs).",
+    "Retrieve the temporary passcode received via SMS or email.",
+    "Enter the passcode, then create and confirm a new 4-digit transaction PIN and submit."
+   ],
+   "sources": [
+    "wvEZkSdF430",
+    "Sh_OzNecIsw",
+    "eyj32vlW6H0",
+    "GqWxCE4dFGY"
+   ]
+  },
+  {
+   "task": "add a stock to watchlist",
+   "steps": [
+    "Navigate to the Watchlist or Watch Profiles section.",
+    "Select 'Script Browse' or use the search bar/add script function.",
+    "Type the stock symbol or company name (e.g., PPL).",
+    "Select the script and add it to your active watchlist profile."
+   ],
+   "sources": [
+    "wvEZkSdF430",
+    "ve19EMZgDIo",
+    "0GS4vGIxrY8"
+   ]
+  },
+  {
+   "task": "place a buy order",
+   "steps": [
+    "Select the target stock from your watchlist or press F4 to open the Buy Order window.",
+    "Choose the market type (Regular, Future, etc.) and select the order type (Limit, Market, or Stop Loss/SLO).",
+    "Enter the share volume and target price (if using Limit or Stop Loss).",
+    "Ensure your account number is selected and input your 4-digit transaction PIN.",
+    "Click 'Send Order' or 'Buy' and confirm the prompt by clicking 'Yes'."
+   ],
+   "sources": [
+    "wvEZkSdF430",
+    "Sh_OzNecIsw",
+    "GqWxCE4dFGY"
+   ]
+  },
+  {
+   "task": "place a sell order",
+   "steps": [
+    "Open your portfolio holdings or right-click the script to open the Sell Order window (or press F5).",
+    "Select the order type (Limit, Market, or Stop Loss/SLO).",
+    "Enter the volume and target selling price.",
+    "Enter your account number and 4-digit transaction PIN.",
+    "Click 'Send Order' and confirm the prompt."
+   ],
+   "sources": [
+    "Sh_OzNecIsw",
+    "BSvePIRIm_4",
+    "GqWxCE4dFGY"
+   ]
+  },
+  {
+   "task": "request cash withdrawal",
+   "steps": [
+    "Go to the Services or Inquiry/Withdrawal section and select 'Cash Withdrawal Request'.",
+    "Enter your account code/number and your 4-digit PIN code.",
+    "Enter the desired withdrawal amount and provide your bank name and matching IBAN if required.",
+    "Submit the request."
+   ],
+   "sources": [
+    "wvEZkSdF430",
+    "Sh_OzNecIsw",
+    "BSvePIRIm_4"
+   ]
+  }
+ ],
+ "screens": [
+  {
+   "name": "Watch List / Profiles",
+   "purpose": "View live rates, buyer/seller volumes, last execution prices, high/low, and customizable stock profiles."
+  },
+  {
+   "name": "Exposure Watch / Portfolio (F2)",
+   "purpose": "View cash balance, free cash, equity, pending orders, session holdings, and security holdings in one view."
+  },
+  {
+   "name": "Outstanding Log / Order Book",
+   "purpose": "Track unexecuted pending orders in the queue and cancel active orders."
+  },
+  {
+   "name": "Message Window",
+   "purpose": "Displays order execution updates, statuses, error messages, and activity logs."
+  },
+  {
+   "name": "Services Portal",
+   "purpose": "Manage fund deposits, cash withdrawal requests, share transfers, and profile/KYC updates."
+  }
+ ],
+ "shortcuts": [
+  {
+   "keys": "F1",
+   "action": "Open shortcut keys list / help menu",
+   "confidence": "high"
+  },
+  {
+   "keys": "F2",
+   "action": "Open Exposure Watch / Portfolio view",
+   "confidence": "high"
+  },
+  {
+   "keys": "F4",
+   "action": "Open Buy Order window",
+   "confidence": "high"
+  },
+  {
+   "keys": "F5",
+   "action": "Open Sell Order window",
+   "confidence": "high"
+  },
+  {
+   "keys": "Alt + F",
+   "action": "Open account statement",
+   "confidence": "high"
+  }
+ ],
+ "order_types": [
+  {
+   "name": "Limit",
+   "meaning": "An order executed at a specific user-defined price limit; requires entering both price and volume."
+  },
+  {
+   "name": "Market",
+   "meaning": "An order executed immediately at the best available prevailing price in the market without requiring a price input."
+  },
+  {
+   "name": "Stop Loss / SLO",
+   "meaning": "A risk management order containing a trigger price and limit price to automatically buy or sell when the market hits a certain threshold."
+  }
+ ],
+ "rules_and_limits": [
+  "All unexecuted orders expire automatically at the end of the trading session (Good Till Session).",
+  "Friday trading consists of two split sessions (morning session closes at 12:00 PM, afternoon session re-opens at 2:15/3:15 PM and closes at 4:30 PM).",
+  "A 4-digit transaction PIN code is mandatory for executing buy and sell orders as well as cash withdrawals.",
+  "PSX settlement operates on a T+1/T+2 cycle depending on market rules, meaning account statements reflect updates after settlement processing.",
+  "Stock prices have upper and lower price locks (caps) limiting maximum daily movement; limit orders outside these bounds will be rejected."
+ ],
+ "errors_and_fixes": [
+  {
+   "problem": "Account locked or 'Invalid Login Credentials' error during login.",
+   "fix": "Ensure you enter only the specific jumping characters requested by the system based on your password length."
+  },
+  {
+   "problem": "Limit order goes into pending/queue and never executes.",
+   "fix": "Ensure the limit price is set strictly within the lower and upper lock boundaries, or use a Market order for immediate execution."
+  },
+  {
+   "problem": "Withdrawal or deposit request rejected due to mismatched information.",
+   "fix": "Ensure the bank account title and IBAN match the exact account holder's name registered on the trading account."
+  }
+ ],
+ "bot_recommendations": [
+  "Programmatically handle the jumping character password prompt by extracting only requested index characters instead of sending plaintext passwords.",
+  "Always fetch and parse current lower and upper lock values before submitting Limit or Stop Loss orders to prevent exchange rejections.",
+  "Cache and automatically supply the 4-digit transaction PIN immediately prior to submitting buy, sell, or withdrawal command payloads.",
+  "Monitor the Message Window and Outstanding Log to verify whether an order transitioned successfully to the execution queue or returned an error."
+ ],
+ "unknowns": [
+  "Exact automated API endpoints for direct programmatic execution outside of desktop UI terminal automation.",
+  "Precise behavior of second-level passwords across different broker server instances under automated login stress."
+ ],
+ "model": "Gemini gemini-flash-lite-latest",
+ "seconds": 6.3,
+ "based_on": 29,
+ "sources": [
+  {
+   "id": "wvEZkSdF430",
+   "title": "Mastering AKD Desktop Terminal (TradeCast) | AKD Securities Limited",
+   "channel": "AKD Securities Limited",
+   "credibility": 90
+  },
+  {
+   "id": "qnv-s4XobCg",
+   "title": "How to Buy Shares in Pakistan Using AKD TradePro | Step-by-Step Trading Guide",
+   "channel": "Mr Technie",
+   "credibility": 90
+  },
+  {
+   "id": "WT4FYUIYLew",
+   "title": "AKD Trade Pro | App Tutorial | Episode 1",
+   "channel": "AKD Securities Limited",
+   "credibility": 100
+  },
+  {
+   "id": "Sh_OzNecIsw",
+   "title": "How to operate tradecast | how to buy sell shares in tradecast | overview of tradecast",
+   "channel": "AI Duniya",
+   "credibility": 90
+  },
+  {
+   "id": "ve19EMZgDIo",
+   "title": "How to Buy & Sell Shares in Pakistan Stock Market Using AKD App",
+   "channel": "Learn Earn Grow",
+   "credibility": 90
+  },
+  {
+   "id": "t8kFrm5y2Tg",
+   "title": "AKD Trade Pro | App Tutorial | Episode 2",
+   "channel": "AKD Securities Limited",
+   "credibility": 95
+  },
+  {
+   "id": "etar16WgQOg",
+   "title": "How To Check PSX Share Profit & Loss in AKDTrade Pro",
+   "channel": "Mr Technie",
+   "credibility": 90
+  },
+  {
+   "id": "h6auKgYaMRM",
+   "title": "How To Purchase & Sell Stock Shares - AKD TradePro | AKD Securities Limited",
+   "channel": "AKD Securities Limited",
+   "credibility": 100
+  },
+  {
+   "id": "aYBYF7VXrz0",
+   "title": "How to SELL Shares Using AKD TradePro App (Pakistan PSX Step-by-Step Guide",
+   "channel": "Mr Technie",
+   "credibility": 90
+  },
+  {
+   "id": "iVNIB41iV1I",
+   "title": "How to Use Limit Order on AKD Trade Pro App",
+   "channel": "Mr Technie",
+   "credibility": 90
+  },
+  {
+   "id": "Rc2U9KI3GCY",
+   "title": "AKD Trade Mobile App Full Guide | How to Use AKD Trade App for Beginners | PSX Course 2027 | Part 1",
+   "channel": "Adnan Iftikhar Adventures",
+   "credibility": 90
+  },
+  {
+   "id": "BSvePIRIm_4",
+   "title": "Akd Tradecast Software for Desktop & Laptop| How to Buy and Sell Shares |",
+   "channel": "sobereyez vicky",
+   "credibility": 90
+  },
+  {
+   "id": "eyj32vlW6H0",
+   "title": "Mastering AKD Mobile Application (AKD TradePro) | AKD Securities Limited",
+   "channel": "AKD Securities Limited",
+   "credibility": 90
+  },
+  {
+   "id": "haQDtyOUcTQ",
+   "title": "How to Create Account on AKD TradePRO | Open Account in Pakistan Stock Exchange (Step-by-Step)",
+   "channel": "Mr Technie",
+   "credibility": 85
+  },
+  {
+   "id": "wOmr0zLYU3s",
+   "title": "How to Set Stop Loss on AKD Trade Pro",
+   "channel": "Mr Technie",
+   "credibility": 85
+  },
+  {
+   "id": "xQBgGY2Ebek",
+   "title": "Mastering AKD Mobile Application (AKD TradePro) | AKD Securities Limited",
+   "channel": "AKD Securities Limited",
+   "credibility": 90
+  },
+  {
+   "id": "GqWxCE4dFGY",
+   "title": "TradeCast Complete Tutorial | SCS Trade Desktop Trading Platform | Orders, Portfolio & Market Watch",
+   "channel": "Standard Capital Securities",
+   "credibility": 90
+  },
+  {
+   "id": "e6GWAGgbSoI",
+   "title": "How to Place a Buy Stop Order in TradeCast | PSX Trading Guide & Technical Analysis",
+   "channel": "Standard Capital Securities",
+   "credibility": 90
+  },
+  {
+   "id": "fObyEAryG-E",
+   "title": "How to Place Stop Loss (SL) in PSX | Trade Cast Terminal Guide | Pakistan Stock Market",
+   "channel": "Standard Capital Securities",
+   "credibility": 90
+  },
+  {
+   "id": "vJ2aN9t5FiE",
+   "title": "How to trade online on Psx, using Trade Cast,@Peakline.c @SUPERP.S.XOfficial",
+   "channel": "PERVAIZ P.S.X Official",
+   "credibility": 80
+  },
+  {
+   "id": "0GS4vGIxrY8",
+   "title": "How to Buy / Sell Shares in TradeCast Desktop Software | SCSTrade | PSX Software",
+   "channel": "Standard Capital Securities",
+   "credibility": 90
+  },
+  {
+   "id": "yJVd8aUmCJU",
+   "title": "How to install, set up & login desktop trading terminal for trading in PSX?  KSE CDC NCCPL | Watch",
+   "channel": "Stock Impulse 2.0",
+   "credibility": 85
+  },
+  {
+   "id": "GTRHG_B2nus",
+   "title": "Learn How to Use Trading Terminal for Stock Trading in Pakistan:Basics of Online Trading Application",
+   "channel": "KTrade Securities ",
+   "credibility": 90
+  },
+  {
+   "id": "bJF2WyxkVDw",
+   "title": "How to use system watch effectively from Desktop Trading Terminal for trading in PSX? KSE100 Trade |",
+   "channel": "Stock Impulse 2.0",
+   "credibility": 90
+  },
+  {
+   "id": "rVXG00SiUjY",
+   "title": "Buy & Sell Shares in Pakistan Stock Market OHO Market | Akd Broker App Tutorial | Part 1",
+   "channel": "Learn Earn Grow",
+   "credibility": 90
+  },
+  {
+   "id": "dYAFiUUNmdk",
+   "title": "How to Deposit  Funds On AKD TradePro Account Using HBL Mobile App | Pakistan Stock Market 2026",
+   "channel": "Mr Technie",
+   "credibility": 90
+  },
+  {
+   "id": "hgqd_KdhNk0",
+   "title": "How to Buy & Sell Stocks in JS Invest Pro | JS Global Trading Tutorial",
+   "channel": "Tech Tif",
+   "credibility": 85
+  },
+  {
+   "id": "EB7X7m56uM8",
+   "title": "How to View Shares & Transaction History in AKD App | PSX 2026",
+   "channel": "Mr Technie",
+   "credibility": 80
+  },
+  {
+   "id": "sDJwZ7GGMWM",
+   "title": "How to Buy and Sell Shares in Pakistan Stock Exchange with Arif Habib Trading App | PSX Trading",
+   "channel": "Tech with Invest",
+   "credibility": 80
+  }
+ ]
+}

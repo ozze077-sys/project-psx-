@@ -1,4 +1,4 @@
-# PSX Trading Assistant
+# Hutz Terminal
 
 Personal decision-support tool for the Pakistan Stock Exchange (PSX), with an optional bridge to the AKD Trade Cast desktop app.
 

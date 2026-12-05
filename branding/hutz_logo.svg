@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="234 492 334 172" width="1336" height="688" role="img" aria-label="HUTZ Financials Managers">
+  <title>HUTZ Financials Managers</title>
+  <defs>
+    <style>
+      .bar { fill: #038A49; }
+      .ink { fill: none; stroke: #303030; stroke-linecap: butt; stroke-linejoin: miter; stroke-miterlimit: 10; }
+      .tag { fill: #303030; font-family: Montserrat, "Segoe UI", Arial, sans-serif; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- three rising green bars (bottoms run under the tick) -->
+  <rect class="bar" x="259" y="534" width="24" height="96" rx="1.5"/>
+  <rect class="bar" x="286" y="518" width="22" height="100" rx="1.5"/>
+  <rect class="bar" x="313" y="502" width="24" height="104" rx="1.5"/>
+
+  <!-- tick-arrow: white outline first (the gap where it crosses the bars), then the charcoal stroke -->
+  <path d="M249 603 L281 634 L381 551" fill="none" stroke="#ffffff" stroke-width="27" stroke-linejoin="miter"/>
+  <path d="M249 603 L281 634 L381 551" class="ink" stroke-width="18"/>
+  <polygon points="394,540 365,546 387,571" fill="#ffffff" stroke="#ffffff" stroke-width="7" stroke-linejoin="round"/>
+  <polygon points="394,540 365,546 387,571" fill="#303030"/>
+
+  <!-- HUTZ (drawn as shapes, no font needed) -->
+  <g class="ink" stroke-width="10.5">
+    <path d="M357.5 583 V640 M389 582 V640 M357.5 611 H389"/>          <!-- H (top-left joins the arrow) -->
+    <path d="M411 582 V617 A16 16 0 0 0 443 617 V582"/>                  <!-- U -->
+    <path d="M457 587 H500 M478.5 587 V640"/>                            <!-- T -->
+    <path d="M508 587 H549 L513.5 635 H554"/>                            <!-- Z -->
+  </g>
+
+  <!-- tagline -->
+  <text class="tag" x="243" y="657" font-size="13" textLength="319" lengthAdjust="spacing">FINANCIALS MANAGERS</text>
+</svg>

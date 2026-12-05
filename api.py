@@ -1,4 +1,4 @@
-"""PSX Assistant - backend API server (FastAPI) + web frontend, on the local machine.
+"""Hutz Terminal - backend API server (FastAPI) + web frontend, on the local machine.
 
     python main.py ui        ->  http://127.0.0.1:8000        (dashboard)
                                  http://127.0.0.1:8000/docs   (live API documentation)
@@ -41,8 +41,8 @@ from psx_bot.broker_akd import market_open  # noqa: E402
 from psx_bot.plain import explain, translate  # noqa: E402
 from psx_bot.strategy import analyse  # noqa: E402
 
-app = FastAPI(title="PSX Assistant API", version="3.0", default_response_class=ORJSONResponse,
-              description="Backend for the PSX Assistant dashboard. All data is live from PSX + the model.")
+app = FastAPI(title="Hutz Terminal API", version="3.0", default_response_class=ORJSONResponse,
+              description="Backend for the Hutz Terminal dashboard. All data is live from PSX + the model.")
 app.add_middleware(GZipMiddleware, minimum_size=1000)   # compress big JSON (charts, watchlist)
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 DIST = ROOT / "frontend" / "dist"                        # built React app (npm run build)
@@ -112,9 +112,9 @@ def clean(o):
 
 @app.on_event("startup")
 def _start_auto_updater():
-    threading.Thread(target=reports._auto_updater, daemon=True, name="auto-updater").start()
     threading.Thread(target=market, daemon=True, name="preload-market").start()  # warm the price cache
-    threading.Thread(target=_refresher, daemon=True, name="quote-refresher").start()
+    from psx_bot import bots
+    bots.start_all()   # tradecast / market / ai / report bots (replace the old updater + refresher threads)
 
 
 # ------------------------------------------------------------------ pages
@@ -136,7 +136,8 @@ def classic():
 def status():
     cfg = load_cfg()
     dates = reports.evening_dates()
-    return {"market_open": market_open(), "dry_run": cfg["risk"]["dry_run"],
+    from psx_bot.market_hours import session as _sess
+    return {"market_open": market_open(), "session": _sess(), "dry_run": cfg["risk"]["dry_run"],
             "max_order": cfg["risk"]["max_order_value_pkr"], "holdings": len(cfg.get("positions") or {}),
             "latest_report": dates[0] if dates else None,
             "next_trading_day": reports._next_trading_day(dates[0]) if dates else None,
@@ -144,15 +145,27 @@ def status():
             "brief_running": _brief_lock.locked(), "server_time": dt.datetime.now().isoformat(timespec="seconds")}
 
 
+SERVER_ID = str(int(time.time()))          # changes on every server start
+CLIENTS = {"last_seen": 0.0}               # when an open dashboard tab last talked to us
+
+
+def build_id():
+    """Changes whenever the React app is rebuilt (npm run build), so open tabs know to reload."""
+    f = DIST / "index.html"
+    return str(int(f.stat().st_mtime)) if f.exists() else "html"
+
+
 @app.get("/api/events")
 async def events():
-    """Server-sent events: pushes the status every 5 s so the page can refresh itself."""
+    """Server-sent events: pushes the status every 5 s so the page can refresh itself; also tells open
+    tabs when the app was rebuilt or the server restarted, so the SAME tab reloads (no new tabs)."""
     async def gen():
         last = None
         while True:
+            CLIENTS["last_seen"] = time.time()
             s = await asyncio.to_thread(status)
             key = json.dumps([s["latest_report"], s["auto"]["running"], s["auto"]["last_run"], s["brief_running"]])
-            yield f"data: {json.dumps({**s, 'changed': key != last})}\n\n"
+            yield f"data: {json.dumps({**s, 'changed': key != last, 'build': build_id(), 'server_id': SERVER_ID})}\n\n"
             last = key
             await asyncio.sleep(5)
     return StreamingResponse(gen(), media_type="text/event-stream")
@@ -328,6 +341,95 @@ def stock_ai_analysis(sym: str, fresh: bool = False):
     return out
 
 
+@app.get("/api/bots")
+def bots_status(since_event: int = 0):
+    from psx_bot import bots
+    from psx_bot.market_hours import session
+    return {"bots": list(bots.STATUS.values()), "tasks": bots.list_tasks(25),
+            "events": bots.events(150, since_event), "session": session()}
+
+
+@app.get("/api/research")
+def research_view():
+    """Research team: latest 2-part digest, video library with AI notes, research bot status."""
+    from psx_bot import bots, research
+    return clean({"digest": research.latest_digest(), "videos": research.videos(80),
+                  "guides": {"tradecast": research.latest_guide("tradecast")},
+                  "bots": [b for b in bots.STATUS.values() if b.get("team") == "research"],
+                  "events": [e for e in bots.events(200) if e["bot"] in ("scout", "reader", "editor")][:60]})
+
+
+@app.get("/api/ai-pool")
+def ai_pool_status():
+    """Free AI providers: which have keys, calls today, paused ones, last model / error (key values never returned)."""
+    from psx_bot import ai_pool
+    return ai_pool.status()
+
+
+@app.get("/api/ai-rack")
+def ai_rack():
+    """Key rack: per API key - today's calls / tokens / limit hits, live limits, 7-day history (no key values)."""
+    from psx_bot import ai_pool
+    return ai_pool.rack()
+
+
+@app.post("/api/ai-pool/key")
+def ai_pool_key(body: dict = Body(...)):
+    """Save (or clear) a provider key as a Windows user environment variable, then test it."""
+    from psx_bot import ai_pool
+    pid = body.get("provider")
+    if pid not in ai_pool.PROVIDERS:
+        raise HTTPException(400, "unknown provider")
+    ai_pool.set_key(pid, (body.get("key") or "").strip())
+    return ai_pool.test(pid) if body.get("key") else {"ok": True, "message": "key removed"}
+
+
+@app.post("/api/ai-pool/test")
+def ai_pool_test(body: dict = Body(...)):
+    from psx_bot import ai_pool
+    return ai_pool.test(body.get("provider"))
+
+
+@app.get("/api/market-session")
+def market_session():
+    """PSX session right now (official timetable): state, countdown, today's phases."""
+    from psx_bot.market_hours import session
+    return session()
+
+
+@app.get("/api/live")
+def live_prices():
+    """Live prices read from Trade Cast's real-time watch tables by the Trade Cast bot (every 60 s in trading hours)."""
+    from psx_bot import bots
+    rows = bots.live()
+    newest = max((r["updated_at"] for r in rows), default=None)
+    return {"source": "Trade Cast (live feed)", "updated_at": newest, "prices": rows}
+
+
+TASK_KINDS = {"scout": {"scout"}, "reader": {"read"}, "editor": {"digest"},
+              "tradecast": {"start", "balance", "order", "log", "logout", "live"}, "market": {"refresh"},
+              "ai": {"warm"}, "report": {"run"}}
+
+
+@app.post("/api/tasks")
+def new_task(body: dict = Body(...)):
+    """Queue a task for a bot. Real orders need send=true AND confirm='YES' (typed by the user)."""
+    from psx_bot import bots
+    bot, kind, p = body.get("bot"), body.get("kind"), body.get("payload") or {}
+    if kind not in TASK_KINDS.get(bot, set()):
+        raise HTTPException(400, f"Unknown task {bot}/{kind}")
+    if kind == "order":
+        for k in ("side", "symbol", "qty", "price"):
+            if not p.get(k):
+                raise HTTPException(400, f"Order needs {k}")
+        if str(p["side"]).upper() not in ("BUY", "SELL") or int(p["qty"]) <= 0 or float(p["price"]) <= 0:
+            raise HTTPException(400, "Bad side / qty / price")
+        if p.get("send") and p.get("confirm") != "YES":
+            raise HTTPException(400, "Real orders need confirm = YES")
+    tid = bots.add_task(bot, kind, p)
+    return {"id": tid, "queued": True}
+
+
 @app.get("/api/db")
 def db_stats():
     from psx_bot import db
@@ -444,7 +546,14 @@ def save_settings(body: dict = Body(...)):
 def run(port=8000):
     import uvicorn
     import webbrowser
-    threading.Timer(2, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
+
+    def open_if_no_tab():
+        # Open tabs reconnect to /api/events within a few seconds after a restart. Only open a NEW tab when
+        # nothing reconnected (e.g. first start after a PC reboot) - otherwise the existing tab just updates.
+        time.sleep(10)
+        if time.time() - CLIENTS["last_seen"] > 9:
+            webbrowser.open(f"http://127.0.0.1:{port}")
+    threading.Thread(target=open_if_no_tab, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
