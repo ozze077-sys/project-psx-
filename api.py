@@ -162,7 +162,19 @@ def status():
 
 
 SERVER_ID = str(int(time.time()))          # changes on every server start
-CLIENTS = {"last_seen": 0.0}               # when an open dashboard tab last talked to us
+CLIENTS = {"last_seen": 0.0, "saved": 0.0}  # when an open dashboard tab last talked to us
+TAB_FILE = ROOT / "data" / "last_tab_seen.txt"  # survives restarts, so a restart never opens a second tab
+
+
+def _tab_seen():
+    CLIENTS["last_seen"] = time.time()
+    if time.time() - CLIENTS["saved"] > 60:      # write at most once a minute
+        CLIENTS["saved"] = time.time()
+        try:
+            TAB_FILE.parent.mkdir(parents=True, exist_ok=True)
+            TAB_FILE.write_text(str(int(time.time())))
+        except OSError:
+            pass
 
 
 def build_id():
@@ -178,7 +190,7 @@ async def events():
     async def gen():
         last = None
         while True:
-            CLIENTS["last_seen"] = time.time()
+            _tab_seen()
             s = await asyncio.to_thread(status)
             key = json.dumps([s["latest_report"], s["auto"]["running"], s["auto"]["last_run"], s["brief_running"]])
             yield f"data: {json.dumps({**s, 'changed': key != last, 'build': build_id(), 'server_id': SERVER_ID})}\n\n"
@@ -386,9 +398,25 @@ def research_view():
     from psx_bot import bots, research
     return clean({"digest": research.latest_digest(), "videos": research.videos(80),
                   "guides": {"tradecast": research.latest_guide("tradecast")},
-                  "bots": [b for b in bots.STATUS.values() if b.get("team") == "research"],
+                  "bots": [{**b, "paused": b["name"] in bots.paused_bots()} for b in bots.STATUS.values() if b.get("team") == "research"],
                   "events": [e for e in bots.events(200) if e["bot"] in ("scout", "reader", "editor", "planner", "supervisor")][:60],
                   "quality": {**research.reviews(25), "ready": bool(__import__("psx_bot.ai_pool", fromlist=["_key"])._key("gemini5"))}})
+
+
+RESEARCH_BOTS = ("scout", "reader", "editor", "planner", "supervisor")
+
+
+@app.post("/api/bots/pause")
+def bots_pause(body: dict = Body(...)):
+    """Pause / resume R&D bots: {"bot": "research" (whole team) or one name, "paused": true|false}.
+    A bot finishes the step it is on (the reader stops after the current video), then takes no new work."""
+    from psx_bot import bots
+    name = str(body.get("bot", "")).lower()
+    names = list(RESEARCH_BOTS) if name == "research" else [name] if name in RESEARCH_BOTS else []
+    if not names:
+        raise HTTPException(400, "Only R&D bots can be paused here: research, " + ", ".join(RESEARCH_BOTS))
+    bots.set_paused(names, bool(body.get("paused", True)))
+    return {"paused": sorted(bots.paused_bots())}
 
 
 @app.get("/api/plans")
@@ -629,10 +657,17 @@ def run(port=8000):
     import webbrowser
 
     def open_if_no_tab():
-        # Open tabs reconnect to /api/events within a few seconds after a restart. Only open a NEW tab when
-        # nothing reconnected (e.g. first start after a PC reboot) - otherwise the existing tab just updates.
-        time.sleep(10)
-        if time.time() - CLIENTS["last_seen"] > 9:
+        # ONE tab only. An open tab reconnects by itself after a restart (it may be slow if the browser put it
+        # to sleep). So a new tab is opened only if NO dashboard tab has been seen in the last 12 hours
+        # (e.g. the first start of the day) and none reconnects within 60 s.
+        try:
+            seen = float(TAB_FILE.read_text().strip())
+        except (OSError, ValueError):
+            seen = 0.0
+        if os.getenv("HUTZ_NO_BROWSER") or time.time() - seen < 12 * 3600:
+            return
+        time.sleep(60)
+        if time.time() - CLIENTS["last_seen"] > 59:
             webbrowser.open(f"http://127.0.0.1:{port}")
     threading.Thread(target=open_if_no_tab, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

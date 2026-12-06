@@ -34,6 +34,7 @@ TRUSTED_CHANNELS = [
      "skip": r"housing scheme|true crime"},
     {"handle": "@NuktaPakistan", "name": "Nukta Pakistan", "max_age_days": 14, "kind": "news",   # mostly politics: economy/market only
      "require": r"psx|stock|share|ubl|bank|economy|economic|dollar|rupee|gold|sbp|state bank|imf|budget|tax|inflation|interest rate|oil|investor|kse"},
+    {"handle": "@PakistanAndCounting", "name": "Pakistan and Counting", "max_age_days": 90, "kind": "rnd"},   # CFO/CEO interviews, IPOs, economy
 ]
 SKIP_TITLES = re.compile(r"open (your )?(stock market |trading )?account|account opening|#shorts|giveaway|live session|umt|seminar", re.I)
 NEWS_WORDS = re.compile(r"outlook|this week|weekly|today|falls?|rally|crash|budget|imf|sbp|policy rate|index|kse|points|correction|next move", re.I)
@@ -363,21 +364,141 @@ def daily_limit_reached(trusted=False):
     return n >= limit
 
 
+# ------------------------------------------------------------------ no captions / YouTube busy -> Gemini listens to the video
+LISTEN_DAILY = 25                  # videos per day Gemini may "listen" to (free tier allows a few hours of YouTube a day)
+LISTEN_PROMPT = ("Transcribe everything spoken in this video as plain text, in the language spoken (Urdu in Roman Urdu "
+                 "letters, English as English). Keep all numbers, company names, symbols and prices exactly as said. "
+                 "No summary, no comments - the full transcription only.")
+_yt = {"blocked_until": 0.0}       # YouTube blocked our transcript requests -> leave it alone for a while
+BLOCKED = ("IpBlocked", "RequestBlocked", "TooManyRequests", "YouTubeRequestFailed")
+
+
+LISTEN_LIGHT_DAILY = 30           # "light" listens a day: first 5 minutes, mostly audio (~11k tokens instead of ~90k)
+LISTEN_OTHERS_DAILY = 5           # non-trusted channels: at most this many listens a day (Najam is never limited by this)
+JUNK_RX = (r"quotex|binary option|forex|crypto|bitcoin|scalp|1[- ]minute|one minute|5[- ]minute|taco|restaurant|fish farm|"
+           r"wellness|banknote|shocking|bloodbath|breaking news|exposed|cheating|mysterious|#\w")
+USEFUL_RX = (r"cfo|ceo|ipo|earning|result|reveal|sector|valuation|ipo|sbp|interest rate|policy rate|budget|dividend|fundamental|"
+             r"everything you need|explained|outlook|trade ?cast|annual report|balance sheet|cash flow|capacity|expansion")
+NOT_SYMBOLS = {"PSX", "KSE", "SBP", "IMF", "CEO", "IPO", "UAE", "USA", "US", "AGM", "ARN", "FBR", "PBC", "AI", "EP", "FT",
+               "NO", "THE", "AND", "OF", "TO", "IN", "IS", "IT", "ON", "AT", "BY", "WAR", "NEW", "TOP", "BIG", "BEST"}
+
+
+def _is_najam(video):
+    return "abdul rehman najam" in str(video.get("channel", "")).lower() and "rich pakistan" not in str(video.get("channel", "")).lower()
+
+
+def listen_mode(video):
+    """How to handle a video without captions, from the title only (no AI tokens): ("full", why) = Gemini listens to all
+    of it; ("light", why) = only the first 5 minutes, mostly audio, notes by the cheap reader."""
+    yes, why = worth_listening(video)
+    return ("full", why) if yes else ("light", why)
+
+
+def worth_listening(video):
+    """Is this video important enough for a FULL listen? Returns (yes, reason)."""
+    title, ch = str(video.get("title", "")), str(video.get("channel", ""))
+    if _is_najam(video):
+        return True, "Abdul Rehman Najam - always"
+    if re.search(JUNK_RX, title, re.I):
+        return False, "not useful for research (hype / forex / unrelated)"
+    caps = sum(c.isupper() for c in title) > 0.6 * max(1, sum(c.isalpha() for c in title))   # SHOUTING title: symbols unreliable
+    syms = set() if caps else {w for w in re.findall(r"\b[A-Z][A-Z0-9]{1,6}\b", title) if w not in NOT_SYMBOLS} & set(companies() or {})
+    useful = bool(re.search(USEFUL_RX, title, re.I))
+    if is_trusted(video):
+        if re.search(r"farm|garlic|caf[eé]|coffee|fries|restaurant|gaming|game development|wardrobe|villages", title, re.I):
+            return False, "trusted channel but a small-business / lifestyle story"
+        sector = bool(re.search(r"stocks?|investing|foreign investment|refiner|bank|cement|fertili[sz]er|steel|pharma|textile|auto|oil|"
+                                r"power|electricity|energy|fiscal|tax", title, re.I))
+        return (True, "trusted channel, research topic") if (useful or syms or sector) else (False, "trusted channel but not a research topic")
+    if re.search(r"buy zone|target|breakout|support|resistance|next week|best .{0,20}stock|tips?\b", title, re.I):
+        return False, "tip-style video from a non-trusted channel"
+    if syms or re.search(r"trade ?cast|fundamental", title, re.I):
+        if usage_today().get("gemini-listen-others", 0) >= LISTEN_OTHERS_DAILY:
+            return False, f"other channels: {LISTEN_OTHERS_DAILY} listens/day already used"
+        return True, "PSX company / Trade Cast / fundamentals"
+    return False, "not specific enough for research"
+
+
+def listen(video_id, log=print, light=False):
+    """Gemini (BOTS keys 3, then 2 - never the analysis keys) watches the public YouTube video and writes down the speech.
+    Returns the text, or None (no key / daily cap / busy)."""
+    from . import ai_pool
+    from .config import load_cfg
+    r_cfg = load_cfg().get("research") or {}
+    cap = int(r_cfg.get("listen_light_daily") or LISTEN_LIGHT_DAILY) if light else int(r_cfg.get("listen_daily") or LISTEN_DAILY)
+    counter = "gemini-listen-light" if light else "gemini-listen"
+    if usage_today().get(counter, 0) >= cap:
+        log(f"{'light ' if light else ''}listening cap ({cap} videos/day) reached - will try tomorrow")
+        return None
+    video = {"file_data": {"file_uri": f"https://www.youtube.com/watch?v={video_id}"}}
+    if light:                                     # first 5 minutes, one picture every 10 s -> ~11k tokens
+        video["video_metadata"] = {"start_offset": "0s", "end_offset": "300s", "fps": 0.1}
+    body = {"contents": [{"parts": [video, {"text": LISTEN_PROMPT}]}],
+            "generationConfig": {"temperature": 0.1, "mediaResolution": "MEDIA_RESOLUTION_LOW", "maxOutputTokens": 8000 if light else 30000}}
+    for pid in ("gemini3", "gemini2"):
+        key = ai_pool._key(pid)
+        if not key:
+            continue
+        for attempt, model in enumerate(("gemini-flash-lite-latest", "gemini-flash-lite-latest")):   # busy (503) -> wait, one more try
+            if attempt:
+                time.sleep(10)
+            try:
+                r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                  headers={"x-goog-api-key": key}, json=body, timeout=600)
+                ai_pool.record(pid, model, r)
+                if r.status_code == 429:
+                    break                                   # this key's minute/day limit -> next key
+                if not r.ok:
+                    log(f"Gemini could not listen ({pid}, {model}): HTTP {r.status_code}")
+                    continue
+                parts = (r.json().get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+                text = re.sub(r"\s+", " ", " ".join(x.get("text", "") for x in parts)).strip()
+                if len(text) > 300:
+                    _usage(counter)
+                    log(f"no captions - Gemini listened to {'the first 5 min (light)' if light else 'the whole video'} ({len(text):,} chars, {pid})")
+                    time.sleep(8 if light else 30)          # full video ~90k tokens: stay under the free per-minute limit
+                    return text
+            except Exception as e:
+                log(f"Gemini could not listen ({pid}): {type(e).__name__}")
+    return None
+
+
 def read_one(video, log=print):
     vid = video["id"]
     con = _con()
-    try:
-        lang, text = transcript(vid)
-    except Exception as e:
-        with db._lock, con:
-            con.execute("UPDATE research_videos SET status='no-transcript', error=? WHERE id=?", (f"{type(e).__name__}", vid))
-        return False, f"no transcript ({type(e).__name__})"
+    err = None
+    if time.time() < _yt["blocked_until"]:
+        err = "IpBlocked"                                   # YouTube is still blocking us - don't ask again yet
+    else:
+        try:
+            lang, text = transcript(vid)
+        except Exception as e:
+            err = type(e).__name__
+            if err in BLOCKED:
+                _yt["blocked_until"] = time.time() + 2 * 3600
+                log("YouTube is blocking transcript requests for now - pausing them for 2 hours")
     trusted = is_trusted(video)
-    if daily_limit_reached(trusted):
+    if daily_limit_reached(trusted):                        # check BEFORE spending tokens on listening
         return False, "daily research limit reached - will continue tomorrow"
+    mode = "captions"
+    if err:
+        mode, why = listen_mode(video)                      # important -> full listen; everything else -> light (cheap)
+        text = listen(vid, log, light=(mode == "light"))
+        if text and mode == "full" and not is_trusted(video):
+            _usage("gemini-listen-others")
+        if text:
+            lang = "ai-listen" if mode == "full" else "ai-listen-light"
+        elif err in BLOCKED or mode == "light":            # temporary (YouTube busy / today's cap): keep it queued
+            with db._lock, con:
+                con.execute("UPDATE research_videos SET error=? WHERE id=?", (err, vid))
+            return False, "YouTube busy and Gemini can't listen right now - will retry later"
+        else:
+            with db._lock, con:
+                con.execute("UPDATE research_videos SET status='no-transcript', error=? WHERE id=?", (err, vid))
+            return False, f"no transcript ({err}) and Gemini could not listen"
     full_text = text
     notes = None
-    if trusted:
+    if trusted and mode != "light":                        # light videos never use the Gemini deep reader
         notes = deep_read(video, full_text, log)
         if notes:
             text = full_text[:60000]
@@ -386,9 +507,11 @@ def read_one(video, log=print):
         prompt = NOTE_PROMPT.format(title=video["title"], channel=video["channel"], published=video["published"], text=text)
         notes = research_ai(prompt, "read")
     if not notes:
-        with db._lock, con:
-            con.execute("UPDATE research_videos SET status='ai-failed', lang=?, chars=? WHERE id=?", (lang, len(text), vid))
-        return False, "AI could not read it"
+        first = not str(video.get("error") or "").startswith("ai-failed")
+        with db._lock, con:                                 # first failure: back in the queue for one more try
+            con.execute("UPDATE research_videos SET status=?, error=?, lang=?, chars=? WHERE id=?",
+                        ("new" if first else "ai-failed", "ai-failed-1" if first else "ai-failed", lang, len(text), vid))
+        return False, "AI busy - will try once more later" if first else "AI could not read it (tried twice)"
     notes["trusted"] = trusted                      # checks + logging happen OUTSIDE the database lock
     fixed = fix_symbols(notes)
     if fixed:
@@ -517,9 +640,11 @@ def deep_read(video, text, log=print):
 
 def pending(limit=5):
     con = _con()
-    rows = con.execute("SELECT id, title, channel, published, kind, query FROM research_videos WHERE status='new' "
-                       "ORDER BY (query LIKE 'channel:%') DESC, found_at LIMIT ?", (limit,)).fetchall()   # trusted channels first
-    return [dict(zip(["id", "title", "channel", "published", "kind", "query"], r)) for r in rows]
+    rows = con.execute("SELECT id, title, channel, published, kind, query, error FROM research_videos WHERE status='new' "
+                       "ORDER BY (channel LIKE 'Abdul Rehman Najam%') DESC, (error IS NOT NULL), (query LIKE 'channel:%') DESC, "
+                       "found_at LIMIT ?", (limit,)).fetchall()
+    # fresh videos first (trusted channels first); ones that failed before go to the back of the queue
+    return [dict(zip(["id", "title", "channel", "published", "kind", "query", "error"], r)) for r in rows]
 
 
 # ------------------------------------------------------------------ editor: 2-part digest
@@ -721,13 +846,13 @@ def latest_digest():
 
 def videos(limit=60):
     con = _con()
-    rows = con.execute("SELECT v.id, v.title, v.channel, v.published, v.kind, v.status, v.lang, v.found_at, n.data, v.query "
+    rows = con.execute("SELECT v.id, v.title, v.channel, v.published, v.kind, v.status, v.lang, v.found_at, n.data, v.query, v.error "
                        "FROM research_videos v LEFT JOIN research_notes n ON n.video_id=v.id "
                        "ORDER BY (v.query LIKE 'channel:%' AND v.status='new') DESC, v.found_at DESC LIMIT ?", (limit,)).fetchall()
     out = []
-    for vid, title, ch, pub, kind, st, lang, found, data, q in rows:
+    for vid, title, ch, pub, kind, st, lang, found, data, q, err in rows:
         d = json.loads(data) if data else {}
-        out.append({"id": vid, "title": title, "channel": ch, "published": pub, "kind": kind, "status": st, "lang": lang,
+        out.append({"id": vid, "title": title, "channel": ch, "published": pub, "kind": kind, "status": st, "lang": lang, "error": err,
                     "trusted": str(q or "").startswith("channel:") or bool(d.get("trusted")),
                     "found_at": found, "summary": d.get("summary"), "credibility": d.get("credibility"),
                     "category": d.get("category"), "hype_warning": d.get("hype_warning"),

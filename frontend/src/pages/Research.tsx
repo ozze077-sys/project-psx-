@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BookOpen, ClipboardCheck, Compass, ShieldCheck, Clapperboard, FlaskConical, Keyboard, MonitorCog, Newspaper, PenLine, Search, Youtube } from "lucide-react";
+import { AlertTriangle, BookOpen, Clapperboard, ClipboardCheck, Compass, FlaskConical, Keyboard, MonitorCog, Newspaper, Pause, PenLine, Play, Search, ShieldCheck, Youtube } from "lucide-react";
 import { api, post } from "../api";
 import { Badge, Button, Card, ErrorBox, Loading, Pill } from "../components/ui";
 import { LiveFeed } from "../components/LiveFeed";
@@ -20,6 +20,14 @@ export default function Research(_: any) {
     try { await post("/api/tasks", { bot, kind, payload }); toast({ kind: "info", title: label, body: `The ${bot} bot is on it.` }); qc.invalidateQueries({ queryKey: ["research"] }); }
     catch (e) { toast({ kind: "info", title: "Could not start", body: (e as Error).message }); }
   };
+  const pause = async (bot: string, paused: boolean) => {
+    try {
+      await post("/api/bots/pause", { bot, paused });
+      toast({ kind: "info", title: paused ? "Paused" : "Resumed",
+        body: paused ? "It finishes the step it is on (the reader stops after the current video), then waits." : "Back to work." });
+      qc.invalidateQueries({ queryKey: ["research"] });
+    } catch (e) { toast({ kind: "info", title: "Could not change", body: (e as Error).message }); }
+  };
   if (q.isLoading) return <Loading text="Loading research desk…" />;
   if (q.error) return <ErrorBox error={q.error} />;
   const { digest: d, videos, bots, events } = q.data;
@@ -33,8 +41,20 @@ export default function Research(_: any) {
   const read = videos.filter((v: any) => v.status === "read").length;
   const queued = videos.filter((v: any) => v.status === "new").length;
 
+  const allPaused = bots.length > 0 && bots.every((b: any) => b.paused);
+  const somePaused = bots.some((b: any) => b.paused);
   return (
     <>
+      <div className={`flex flex-wrap items-center gap-3 rounded-2xl border p-3 ${allPaused ? "border-warn/40 bg-warn/8" : "border-line bg-panel2/60"}`}>
+        <span className={`h-2.5 w-2.5 rounded-full ${allPaused ? "bg-warn" : "animate-pulse bg-up"}`} />
+        <span className="text-sm font-semibold">{allPaused ? "R&D team is paused" : somePaused ? "R&D team running (some bots paused)" : "R&D team is running"}</span>
+        <span className="text-xs text-muted">Pausing stops YouTube reading and AI use by the research bots. Trading bots are not affected.</span>
+        <div className="flex-1" />
+        {allPaused
+          ? <Button small primary onClick={() => pause("research", false)}><Play className="h-3.5 w-3.5" /> Resume all R&D</Button>
+          : <Button small onClick={() => pause("research", true)}><Pause className="h-3.5 w-3.5" /> Pause all R&D</Button>}
+      </div>
+
       <div className="stagger grid gap-4 md:grid-cols-3 xl:grid-cols-5">
         {[["scout", Search, "scout", "Find new videos"], ["reader", BookOpen, "read", "Read pending videos"], ["editor", PenLine, "digest", "Write digest now"], ["planner", Compass, "plan", "Make plan now"], ["supervisor", ShieldCheck, "check", "Check notes now"]].map(([name, Icon, kind, label]: any) => {
           const b = bots.find((x: any) => x.name === name) || {};
@@ -43,11 +63,16 @@ export default function Research(_: any) {
               <div className="flex items-center gap-2">
                 <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-accent2/30 to-accent/20"><Icon className="h-4 w-4 text-accent2" /></div>
                 <div className="flex-1"><div className="font-semibold">{b.title || name}</div>
-                  <div className="flex items-center gap-1.5 text-xs text-muted"><span className={`h-2 w-2 rounded-full ${b.state === "working" ? "animate-pulse bg-accent" : b.state === "error" ? "bg-down" : "bg-up"}`} />{b.state}{b.current ? ` · ${b.current}` : ""}</div></div>
+                  <div className="flex items-center gap-1.5 text-xs text-muted"><span className={`h-2 w-2 rounded-full ${b.paused ? "bg-warn" : b.state === "working" ? "animate-pulse bg-accent" : b.state === "error" ? "bg-down" : "bg-up"}`} />{b.paused && b.state === "working" ? "stopping after this step" : b.state}{b.current ? ` · ${b.current}` : ""}</div></div>
               </div>
               <p className="mt-2 text-xs text-muted">{b.job}</p>
               {b.last_result && <p className="mt-1 line-clamp-2 text-xs">{b.last_result}</p>}
-              <div className="mt-3"><Button small onClick={() => run(name, kind, label)}>{label}</Button></div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button small disabled={b.paused} onClick={() => run(name, kind, label)}>{label}</Button>
+                {b.paused
+                  ? <Button small primary onClick={() => pause(name, false)}><Play className="h-3.5 w-3.5" /> Resume</Button>
+                  : <Button small onClick={() => pause(name, true)}><Pause className="h-3.5 w-3.5" /> Pause</Button>}
+              </div>
             </div>
           );
         })}
@@ -140,8 +165,8 @@ export default function Research(_: any) {
               </a>
               <div className="flex flex-1 flex-col gap-1.5 p-4">
                 <a href={yt(v.id)} target="_blank" className="font-semibold leading-snug hover:text-accent">{v.title}</a>
-                <div className="text-xs text-muted">{v.channel} · {v.published}{v.lang ? ` · captions: ${v.lang}` : ""}</div>
-                {v.status !== "read" && <div className="text-xs text-muted">{v.status === "new" ? "⏳ waiting to be read" : v.status === "no-transcript" ? "🚫 no transcript available" : "⚠ AI could not read it"}</div>}
+                <div className="text-xs text-muted">{v.channel} · {v.published}{v.lang === "ai-listen" ? " · 🎧 no captions — AI listened" : v.lang === "ai-listen-light" ? " · 🎧 no captions — AI listened to first 5 min (light)" : v.lang ? ` · captions: ${v.lang}` : ""}</div>
+                {v.status !== "read" && <div className="text-xs text-muted">{v.status === "new" ? (v.error ? "🔁 will retry (YouTube was busy)" : "⏳ waiting to be read") : v.status === "no-transcript" ? (String(v.error || "").startsWith("skip-listen") ? `🔇 no captions — not worth listening (${String(v.error).slice(13)})` : "🚫 no captions and Gemini could not listen") : v.status === "skipped" ? "⏭ skipped — not about PSX / markets" : "⚠ AI could not read it (tried twice)"}</div>}
                 {v.summary && <p className="text-sm">{v.summary}</p>}
                 {v.hype_warning && <p className="flex gap-1.5 text-xs text-warn"><AlertTriangle className="h-3.5 w-3.5 shrink-0" />{v.hype_warning}</p>}
                 {(v.news.length > 0 || v.technical.length > 0 || v.stocks.length > 0) && (

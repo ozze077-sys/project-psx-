@@ -55,6 +55,39 @@ def events(limit=150, since_id=0):
     return [dict(zip(["id", "ts", "bot", "level", "msg"], r)) for r in rows]
 
 
+PAUSE_SQL = "CREATE TABLE IF NOT EXISTS bot_paused (name TEXT PRIMARY KEY, since TEXT)"
+_paused_cache = {"t": 0.0, "names": set()}
+
+
+def paused_bots():
+    """Names of bots the master paused (kept in SQLite, so a pause survives a server restart)."""
+    if time.time() - _paused_cache["t"] > 2:
+        with _con() as con:
+            con.execute(PAUSE_SQL)
+            _paused_cache["names"] = {r[0] for r in con.execute("SELECT name FROM bot_paused")}
+        _paused_cache["t"] = time.time()
+    return _paused_cache["names"]
+
+
+def set_paused(names, on):
+    with db._lock, _con() as con:
+        con.execute(PAUSE_SQL)
+        for n in names:
+            if on:
+                con.execute("INSERT OR IGNORE INTO bot_paused VALUES (?,?)", (n, _now()))
+            else:
+                con.execute("DELETE FROM bot_paused WHERE name=?", (n,))
+    _paused_cache["t"] = 0
+    for n in names:
+        if n in STATUS:
+            STATUS[n]["paused"] = bool(on)
+            if on and STATUS[n].get("state") != "working":
+                STATUS[n]["state"] = "paused"
+            elif not on and STATUS[n].get("state") == "paused":
+                STATUS[n]["state"] = "idle"
+        log(n, "paused by master - no new work until resumed" if on else "resumed by master", "warn" if on else "ok")
+
+
 def save_live(prices):
     with db._lock, _con() as con:
         con.execute(LIVE_SQL)
@@ -166,6 +199,13 @@ class Bot(threading.Thread):
         last_auto = time.time() - (self.interval() or 0) + self.first_delay   # optional wait before the first auto run
         while True:
             try:
+                if self.name_ in paused_bots():          # master pressed Pause: take no tasks, no automatic runs
+                    if STATUS[self.name_].get("state") != "paused":
+                        self.set(state="paused", current=None, paused=True)
+                    time.sleep(2)
+                    continue
+                if STATUS[self.name_].get("paused") or STATUS[self.name_].get("state") == "paused":
+                    self.set(state="idle", paused=False)
                 task = _next_task(self.name_)
                 if task:
                     self.set(state="working", current=f"{task['kind']} {task['payload'] or ''}".strip())
@@ -637,8 +677,9 @@ class ScoutBot(Bot):
 
 class ReaderBot(Bot):
     name_, title, team = "reader", "Reader bot", "research"
-    job = "Downloads transcripts (Urdu/Hindi/English) and extracts news + technical learnings with AI"
+    job = "Downloads transcripts (Urdu/Hindi/English) - or lets Gemini listen when there are no captions - and extracts news + learnings"
     idle_every = 120
+    time_limit = 900          # listening to a video without captions takes ~1 min each
 
     def auto(self):
         from . import research
@@ -650,6 +691,8 @@ class ReaderBot(Bot):
         from . import research
         done = 0
         for v in research.pending(int(p.get("n", 5))):
+            if self.name_ in paused_bots():           # stop between videos when the master pauses
+                return True, f"read {done} video(s) - stopped: paused"
             log(self.name_, f"reading: {v['title'][:80]} ({v['channel']})")
             ok, msg = research.read_one(v, log=lambda m: log(self.name_, m))
             log(self.name_, f"{'ok' if ok else 'skipped'}: {msg}", "ok" if ok else "info")
