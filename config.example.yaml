@@ -39,8 +39,8 @@ strategy:
 # Gemini second opinion. Key is read from the GEMINI_API_KEY env var (never put it here).
 ai:
   enabled: true
-  model: gemini-flash-lite-latest      # works on your key's free tier
-  fallback_model: gemini-flash-latest  # tried if the main model is overloaded
+  model: gemini-flash-latest           # smarter model for analysis
+  fallback_model: gemini-flash-lite-latest  # used if the main model is busy or out of quota
   require_agreement: true   # in 'trade', only offer orders where Gemini agrees with the rules
 
 risk:

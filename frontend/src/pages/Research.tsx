@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BookOpen, Clapperboard, FlaskConical, Keyboard, MonitorCog, Newspaper, PenLine, Search, Youtube } from "lucide-react";
+import { AlertTriangle, BookOpen, ClipboardCheck, Compass, ShieldCheck, Clapperboard, FlaskConical, Keyboard, MonitorCog, Newspaper, PenLine, Search, Youtube } from "lucide-react";
 import { api, post } from "../api";
 import { Badge, Button, Card, ErrorBox, Loading, Pill } from "../components/ui";
 import { LiveFeed } from "../components/LiveFeed";
 import { useToast } from "../components/premium";
+import { PlanBoard } from "../components/PlanBoard";
+import { QualityBoard } from "../components/QualityBoard";
 
 const yt = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 const SENT: Record<string, string> = { positive: "BUY", negative: "SELL", neutral: "HOLD" };
@@ -12,7 +14,7 @@ const SENT: Record<string, string> = { positive: "BUY", negative: "SELL", neutra
 export default function Research(_: any) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [tab, setTab] = useState<"news" | "rnd" | "guide" | "videos">("news");
+  const [tab, setTab] = useState<"plan" | "qa" | "news" | "rnd" | "guide" | "videos">("plan");
   const q = useQuery({ queryKey: ["research"], queryFn: () => api("/api/research"), refetchInterval: 5000 });
   const run = async (bot: string, kind: string, label: string, payload: any = {}) => {
     try { await post("/api/tasks", { bot, kind, payload }); toast({ kind: "info", title: label, body: `The ${bot} bot is on it.` }); qc.invalidateQueries({ queryKey: ["research"] }); }
@@ -33,8 +35,8 @@ export default function Research(_: any) {
 
   return (
     <>
-      <div className="stagger grid gap-4 md:grid-cols-3">
-        {[["scout", Search, "scout", "Find new videos"], ["reader", BookOpen, "read", "Read pending videos"], ["editor", PenLine, "digest", "Write digest now"]].map(([name, Icon, kind, label]: any) => {
+      <div className="stagger grid gap-4 md:grid-cols-3 xl:grid-cols-5">
+        {[["scout", Search, "scout", "Find new videos"], ["reader", BookOpen, "read", "Read pending videos"], ["editor", PenLine, "digest", "Write digest now"], ["planner", Compass, "plan", "Make plan now"], ["supervisor", ShieldCheck, "check", "Check notes now"]].map(([name, Icon, kind, label]: any) => {
           const b = bots.find((x: any) => x.name === name) || {};
           return (
             <div key={name} className="glass glow-card rounded-2xl p-4">
@@ -52,7 +54,7 @@ export default function Research(_: any) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {[["news", Newspaper, "News — what's going on"], ["rnd", FlaskConical, "Technical & R&D"], ["guide", MonitorCog, "Trade Cast know-how"], ["videos", Clapperboard, `Video library (${read} read, ${queued} queued)`]].map(([id, Icon, label]: any) => (
+        {[["plan", ClipboardCheck, "Plan for master"], ["qa", ShieldCheck, `Quality check (${q.data.quality?.checked ?? 0})`], ["news", Newspaper, "News — what's going on"], ["rnd", FlaskConical, "Technical & R&D"], ["guide", MonitorCog, "Trade Cast know-how"], ["videos", Clapperboard, `Video library (${read} read, ${queued} queued)`]].map(([id, Icon, label]: any) => (
           <button key={id} onClick={() => setTab(id)}
             className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${tab === id ? "bg-gradient-to-r from-accent to-accent2 text-white shadow-lg shadow-accent/20" : "border border-line bg-panel2 text-muted hover:text-text"}`}>
             <Icon className="h-4 w-4" />{label}</button>
@@ -60,6 +62,11 @@ export default function Research(_: any) {
         <div className="flex-1" />
         {d && <span className="text-xs text-muted">digest written {d.created_at?.replace("T", " ").slice(0, 16)} from {d.based_on} videos</span>}
       </div>
+
+      {tab === "plan" && <PlanBoard videosRead={read} learnings={(d?.rnd?.learnings?.length || 0) + (d?.rnd?.ideas_to_test?.length || 0) + (guide?.bot_recommendations?.length || 0) + (guide?.rules_and_limits?.length || 0)}
+        onRun={() => run("planner", "plan", "Make plan now")} />}
+
+      {tab === "qa" && <QualityBoard q={q.data.quality} />}
 
       {tab === "guide" && (guide ? <GuideView g={guide} Sources={Sources} /> : <Card><p className="text-sm text-muted">No Trade Cast guide yet.</p></Card>)}
 
@@ -128,7 +135,7 @@ export default function Research(_: any) {
             <div key={v.id} className="glass glow-card flex flex-col overflow-hidden rounded-2xl">
               <a href={yt(v.id)} target="_blank" className="relative block aspect-video bg-panel2">
                 <img src={`https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`} alt="" loading="lazy" className="h-full w-full object-cover" />
-                <span className="absolute left-2 top-2"><Pill kind={v.kind === "news" ? "ok" : "warn"}>{v.kind === "news" ? "news" : "R&D"}</Pill></span>
+                <span className="absolute left-2 top-2 flex gap-1"><Pill kind={v.kind === "news" ? "ok" : "warn"}>{v.kind === "news" ? "news" : "R&D"}</Pill>{v.trusted && <Pill kind="ok">⭐ trusted analyst</Pill>}</span>
                 {v.credibility != null && <span className="absolute right-2 top-2"><Pill kind={v.credibility >= 65 ? "ok" : v.credibility >= 40 ? "warn" : "bad"}>credibility {v.credibility}</Pill></span>}
               </a>
               <div className="flex flex-1 flex-col gap-1.5 p-4">

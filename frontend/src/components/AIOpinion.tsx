@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Sparkles, Zap } from "lucide-react";
 import { AIOpinion as AI, post } from "../api";
 import { Badge, Button, Pill, Spinner } from "./ui";
+import { YouTubeBuzz } from "./Safety";
 
 export function AIOpinion({ symbol, compact }: { symbol: string; compact?: boolean }) {
   const [data, setData] = useState<AI | null>(null);
@@ -36,6 +37,7 @@ export function AIOpinion({ symbol, compact }: { symbol: string; compact?: boole
       </div>
       <p className="text-sm leading-relaxed">{data.summary}</p>
       {data.risks?.length > 0 && <ul className="space-y-0.5 text-xs text-muted">{data.risks.map((r, i) => <li key={i}>⚠ {r}</li>)}</ul>}
+      <YouTubeBuzz b={(data as any).youtube_buzz} />
       {!compact && (
         <div className="grid gap-2 sm:grid-cols-2">
           {[["groq", "Groq", <Zap key="z" className="h-3.5 w-3.5" />], ["gemini", "Gemini", <Sparkles key="s" className="h-3.5 w-3.5" />]].map(([k, name, icon]) => {

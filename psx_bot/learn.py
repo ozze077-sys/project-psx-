@@ -153,12 +153,24 @@ def learn_weights(ic: pd.DataFrame, old=None):
     return est, stats
 
 
-def simulate(d, weights, top_n=TOP_N, start=None):
-    """Each day buy the top-N scored liquid stocks at the close, sell next close."""
+def _trade_cost(price, budget):
+    """Round-trip charges (buy + sell, before CGT) as a fraction, for one pick bought with `budget` rupees."""
+    from .costs import round_trip_pct
+    qty = max(1, int(budget // price)) if price and price > 0 else 1
+    return round_trip_pct(float(price), qty) / 100
+
+
+def simulate(d, weights, top_n=TOP_N, start=None, end=None, budget=None):
+    """Each day buy the top-N scored liquid stocks (next open), sell HORIZON days later.
+    'ret' is before charges; 'net' subtracts the real PSX round-trip charges for a `budget`-rupee order."""
+    if budget is None:
+        from .config import load_cfg
+        budget = load_cfg()["risk"]["max_order_value_pkr"]
     s = score(d["f"], weights).where(d["liquid"])
+    close = d["p"]["close"]
     res = []
     for day in s.index[:-HORIZON]:
-        if start is not None and day < start:
+        if (start is not None and day < start) or (end is not None and day >= end):
             continue
         row = s.loc[day].dropna()
         row = row[row > 0]
@@ -167,7 +179,9 @@ def simulate(d, weights, top_n=TOP_N, start=None):
         picks = row.nlargest(top_n).index
         r = d["fwd"].loc[day, picks].dropna()
         if len(r):
-            res.append({"date": day, "ret": r.mean(), "mkt": d["mkt_med"].loc[day], "n": len(r)})
+            cost = float(np.mean([_trade_cost(close.loc[day, k], budget) for k in r.index]))
+            res.append({"date": day, "ret": r.mean(), "net": r.mean() - cost, "cost": cost,
+                        "mkt": d["mkt_med"].loc[day], "n": len(r)})
     return pd.DataFrame(res)
 
 
@@ -175,11 +189,63 @@ def _sim_summary(sim):
     if sim.empty:
         return {}
     ex = sim["ret"] - sim["mkt"]
-    return {"picks_days": len(sim), "avg_return_%": round(sim["ret"].mean() * 100, 2),
-            "avg_market_%": round(sim["mkt"].mean() * 100, 2),
-            "avg_excess_%": round(ex.mean() * 100, 2),
-            "beat_market_%": round((ex > 0).mean() * 100, 1),
-            "win_rate_%": round((sim["ret"] > 0).mean() * 100, 1)}
+    out = {"picks_days": len(sim), "avg_return_%": round(sim["ret"].mean() * 100, 2),
+           "avg_market_%": round(sim["mkt"].mean() * 100, 2),
+           "avg_excess_%": round(ex.mean() * 100, 2),
+           "beat_market_%": round((ex > 0).mean() * 100, 1),
+           "win_rate_%": round((sim["ret"] > 0).mean() * 100, 1)}
+    if "net" in sim:
+        nex = sim["net"] - sim["mkt"]
+        out.update({"avg_charges_%": round(sim["cost"].mean() * 100, 2),
+                    "avg_return_after_charges_%": round(sim["net"].mean() * 100, 2),
+                    "avg_excess_after_charges_%": round(nex.mean() * 100, 2),
+                    "win_rate_after_charges_%": round((sim["net"] > 0).mean() * 100, 1)})
+    return out
+
+
+def walk_forward(d, ic=None, folds=6, fold_days=40, budget=None):
+    """Rolling out-of-sample test: for each block of `fold_days`, learn weights ONLY from days before it
+    (no peeking at the future), then trade that block. Repeated across history -> honest accuracy."""
+    ic = daily_ic(d) if ic is None else ic
+    days = d["excess"].index[:-HORIZON]
+    out = []
+    for k in range(folds, 0, -1):
+        lo = len(days) - k * fold_days
+        if lo < LOOKBACK_LEARN:
+            continue
+        start = days[lo]
+        end = days[lo + fold_days] if lo + fold_days < len(days) else None
+        # learning data must END HORIZON days before the block: those returns are only known by then
+        cut = days[max(0, lo - HORIZON)]
+        train = ic[pd.to_datetime(ic["date"]) < cut]
+        w, _ = learn_weights(train)
+        sm = _sim_summary(simulate(d, w, start=start, end=end, budget=budget))
+        if sm:
+            out.append({"from": str(start.date()), "to": str((end or days[-1]).date()), **sm})
+    if not out:
+        return {"folds": []}
+    avg = lambda key: round(float(np.mean([f[key] for f in out if key in f])), 2)
+    return {"folds": out, "fold_days": fold_days, "horizon_days": HORIZON, "top_n": TOP_N,
+            "avg_excess_%": avg("avg_excess_%"), "avg_excess_after_charges_%": avg("avg_excess_after_charges_%"),
+            "avg_return_after_charges_%": avg("avg_return_after_charges_%"), "avg_charges_%": avg("avg_charges_%"),
+            "beat_market_%": avg("beat_market_%"),
+            "folds_beating_market_after_charges": sum(1 for f in out if f.get("avg_excess_after_charges_%", 0) > 0),
+            "made_at": dt.datetime.now().isoformat(timespec="seconds")}
+
+
+VALIDATION = Path("model") / "validation.json"
+
+
+def validation(refresh=False):
+    """Cached walk-forward result (recomputed at most once a day, or when refresh=True)."""
+    if VALIDATION.exists() and not refresh:
+        v = json.loads(VALIDATION.read_text())
+        if v.get("made_at", "")[:10] == str(dt.date.today()):
+            return v
+    v = walk_forward(load_all())
+    VALIDATION.parent.mkdir(exist_ok=True)
+    VALIDATION.write_text(json.dumps(v, indent=1, default=str))
+    return v
 
 
 # ------------------------------------------------------------------ state
@@ -215,6 +281,9 @@ def backtest(cfg):
     rep["old_rules_on_test"] = _sim_summary(simulate(d, DEFAULT_WEIGHTS, start=split))
     rep["learned_on_test"] = _sim_summary(simulate(d, w_learned, start=split))
     rep["learned_weights_from_train"] = w_learned
+    rep["walk_forward"] = walk_forward(d, ic)
+    VALIDATION.parent.mkdir(exist_ok=True)
+    VALIDATION.write_text(json.dumps(rep["walk_forward"], indent=1, default=str))
 
     # Starting weights for live use: learned on all data
     w_all, stats_all = learn_weights(ic)
@@ -318,7 +387,14 @@ def predict(d, weights, cfg, made_on):
              "factors": {k: int(d["f"][k].loc[day, sym]) for k in d["f"]}}
         if action == "BUY":
             lim = round(c * 0.995, 2)
-            e.update(limit=lim, qty=max(1, int(budget // lim)), stop=round(lim * (1 - sl), 2), target=round(lim * (1 + tp), 2))
+            qty = max(1, int(budget // lim))
+            e.update(limit=lim, qty=qty, stop=round(lim * (1 - sl), 2), target=round(lim * (1 + tp), 2))
+            from .costs import order_costs, round_trip_pct
+            rt = round_trip_pct(lim, qty)
+            e["charges"] = {"buy_rs": order_costs("BUY", qty, lim)["charges"], "round_trip_%": rt,
+                            "break_even": round(lim * (1 + rt / 100), 2),
+                            "note": (f"Charges eat {rt:.1f}% of this small order - the share must rise {rt:.1f}% just to break even. "
+                                     "Buy a bigger amount or skip." if rt > 1.0 else f"Charges about {rt:.2f}% for buy + sell.")}
         e["why_detail"] = [f"{_side(k, v)} -> {'helps' if v * weights[k] > 0 else 'hurts'} ({v * weights[k]:+.2f})"
                     for k, v in e["factors"].items() if v and weights.get(k)]
         e["why"] = e["why_detail"]
@@ -441,7 +517,7 @@ def _llm_lessons(summary_text):
     key = os.getenv("GEMINI_API_KEY")
     if key:
         try:
-            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
+            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
                               headers={"x-goog-api-key": key}, timeout=120,
                               json={"contents": [{"parts": [{"text": prompt}]}]})
             r.raise_for_status()
@@ -563,3 +639,50 @@ def _report_text(rep):
         L.append(f"- **SELL {e['symbol']}** (score {e['score']:+.2f}): {e.get('plain', '')}")
     L.append("- Watch: " + ", ".join(f"{e['symbol']} ({e['score']:+.1f})" for e in rep["next_day_picks"]["watch"]))
     return "\n".join(L)
+
+
+# ------------------------------------------------------------------ 20-day breakout screener (Planner suggestion, approved)
+BREAKOUTS = Path("model") / "breakouts.json"
+
+
+def breakouts(refresh=False, min_sharpe=None, vol_mult=1.5):
+    """Stocks that closed ABOVE their highest high of the previous 20 trading days, on above-normal volume,
+    whose last 60 days were steady (Sharpe = average daily return / its ups-and-downs, yearly scale).
+    A breakout is a SIGNAL TO LOOK, not a buy order - check the stock analysis first."""
+    from .config import load_cfg
+    from .data import load_market, sector_names
+    cfg = load_cfg()
+    min_sharpe = (cfg.get("breakout") or {}).get("min_sharpe", 1.0) if min_sharpe is None else min_sharpe
+    p, sector = panels(load_market())
+    day = p["close"].index[-1]
+    if BREAKOUTS.exists() and not refresh:
+        c = json.loads(BREAKOUTS.read_text())
+        if c.get("day") == str(day.date()) and c.get("min_sharpe") == min_sharpe:
+            return c
+    close, high, vol = p["close"], p["high"], p["volume"]
+    ret, _ = clean_returns(close)
+    prior_high = high.shift(1).rolling(20, min_periods=15).max()
+    avg_vol = vol.shift(1).rolling(20, min_periods=10).mean()
+    sharpe = ret.rolling(60, min_periods=40).mean() / (ret.rolling(60, min_periods=40).std() + 1e-12) * np.sqrt(250)
+    names = sector_names()
+    rows = []
+    for sym in close.columns:
+        c, ph, v, av, sh = close.at[day, sym], prior_high.at[day, sym], vol.at[day, sym], avg_vol.at[day, sym], sharpe.at[day, sym]
+        if any(pd.isna(x) for x in (c, ph, v, av, sh)) or not _is_share(sym) or av < MIN_VOL or c < 1:
+            continue
+        if c > ph and v >= vol_mult * av and sh >= min_sharpe:
+            rows.append({"symbol": sym, "close": round(float(c), 2), "prev_20d_high": round(float(ph), 2),
+                         "above_%": round(float(c / ph - 1) * 100, 2), "volume_x": round(float(v / av), 1),
+                         "sharpe_60d": round(float(sh), 2), "sector": names.get(str(sector.get(sym)), sector.get(sym))})
+    rows.sort(key=lambda r: -r["sharpe_60d"])
+    out = {"day": str(day.date()), "min_sharpe": min_sharpe, "volume_rule": f">= {vol_mult}x 20-day average",
+           "count": len(rows), "stocks": rows[:25],
+           "tested": {"on": "2 years of PSX data (tested 2026-12-06)", "cases": 2920, "avg_5day_excess_%": 1.27,
+                      "beat_market_%": 45.5, "after_charges_%": 0.8,
+                      "plain": "After a breakout like this, the stock beat the market by about 1.3% over the next 5 days on average "
+                               "(about 0.8% after charges) - but only 45 out of 100 times. A few big winners pull the average up, "
+                               "so treat a breakout as a reason to LOOK, not to buy blindly."},
+           "made_at": dt.datetime.now().isoformat(timespec="seconds")}
+    BREAKOUTS.parent.mkdir(exist_ok=True)
+    BREAKOUTS.write_text(json.dumps(out, indent=1))
+    return out

@@ -4,6 +4,7 @@ import { Zap } from "lucide-react";
 import { api, fmt, pct, post, Status, tone } from "../api";
 import { DivergingBars } from "../components/charts";
 import { Badge, Button, Card, ErrorBox, Loading, Spinner } from "../components/ui";
+import { Breakouts, HonestTest } from "../components/Safety";
 
 export default function Report({ status }: { status: Status | null }) {
   const qc = useQueryClient();
@@ -73,6 +74,7 @@ function Body({ rep }: { rep: any }) {
                   <Mini k="Stop-loss" v={`Rs ${fmt(e.stop)}`} c="text-down" /><Mini k="Target" v={`Rs ${fmt(e.target)}`} c="text-up" />
                 </div>
               )}
+              {e.charges && <p className={`mt-2 rounded-lg px-2.5 py-1.5 text-xs ${e.charges["round_trip_%"] > 1 ? "bg-warn/10 text-warn" : "bg-panel2 text-muted"}`}>💸 {e.charges.note} Break-even Rs {fmt(e.charges.break_even)}.</p>}
               <p className="mt-3 text-sm leading-relaxed">{e.plain}</p>
               <details className="mt-2"><summary className="text-xs text-muted">technical details ▾</summary>
                 <ul className="mt-1 list-disc pl-5 text-xs text-muted">{(e.why || []).map((w: string, i: number) => <li key={i}>{w}</li>)}</ul></details>
@@ -81,6 +83,8 @@ function Body({ rep }: { rep: any }) {
         </div>
         {np.watch?.length > 0 && <p className="mt-4 text-xs text-muted">Watch list: {np.watch.map((w: any) => `${w.symbol} (${w.score > 0 ? "+" : ""}${fmt(w.score, 1)})`).join(", ")}</p>}
       </Card>
+      <HonestTest />
+      <Breakouts />
       {Object.entries(rep.graded || {}).map(([name, g]: [string, any]) => (
         <GradeCard key={name} title={`How did the ${name.replace("_", " ")} picks do?`} made={g.made_on} rows={[...(g.buys || []), ...(g.sells || []), ...(g.picks || [])]} />
       ))}

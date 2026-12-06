@@ -165,7 +165,7 @@ def gemini_market_view(macro, regime, sectors, news, candidates, cfg):
         return None
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
-    for model in (ai.get("model", "gemini-flash-lite-latest"), ai.get("fallback_model", "gemini-flash-latest")):
+    for model in (ai.get("model", "gemini-flash-latest"), ai.get("fallback_model", "gemini-flash-lite-latest")):
         for _ in range(2):
             try:
                 r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",

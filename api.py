@@ -220,6 +220,20 @@ def model():
             for k, v in sorted(w.items(), key=lambda kv: -abs(kv[1]))]
 
 
+@app.get("/api/model/validation")
+def model_validation(refresh: bool = False):
+    """Rolling out-of-sample test of the model, after real PSX charges (cached once a day)."""
+    from psx_bot.learn import validation
+    return clean(validation(refresh))
+
+
+@app.get("/api/breakouts")
+def breakouts_view(refresh: bool = False):
+    """20-day breakout screener: closed above the last 20 days' high, on high volume, with a steady 60-day record."""
+    from psx_bot.learn import breakouts
+    return clean(breakouts(refresh))
+
+
 # ------------------------------------------------------------------ portfolio & stocks
 @app.get("/api/portfolio")
 def portfolio():
@@ -346,7 +360,8 @@ def bots_status(since_event: int = 0):
     from psx_bot import bots
     from psx_bot.market_hours import session
     return {"bots": list(bots.STATUS.values()), "tasks": bots.list_tasks(25),
-            "events": bots.events(150, since_event), "session": session()}
+            "events": bots.events(150, since_event), "session": session(),
+            "orders": bots.orders_today(), "reports": bots.session_reports(3)}
 
 
 @app.get("/api/research")
@@ -356,7 +371,29 @@ def research_view():
     return clean({"digest": research.latest_digest(), "videos": research.videos(80),
                   "guides": {"tradecast": research.latest_guide("tradecast")},
                   "bots": [b for b in bots.STATUS.values() if b.get("team") == "research"],
-                  "events": [e for e in bots.events(200) if e["bot"] in ("scout", "reader", "editor")][:60]})
+                  "events": [e for e in bots.events(200) if e["bot"] in ("scout", "reader", "editor", "planner", "supervisor")][:60],
+                  "quality": {**research.reviews(25), "ready": bool(__import__("psx_bot.ai_pool", fromlist=["_key"])._key("gemini5"))}})
+
+
+@app.get("/api/plans")
+def plans_view():
+    """R&D -> plan: suggestions tied to a bot + task, waiting for the master's approval."""
+    from psx_bot import planner
+    return clean(planner.view())
+
+
+@app.post("/api/plans/{pid}")
+def plans_decide(pid: int, body: dict = Body(...)):
+    """Master's decision on a suggestion: approved / rejected / done / waiting (nothing is applied automatically)."""
+    from psx_bot import planner, bots
+    try:
+        ok = planner.decide(pid, body.get("status"), body.get("note"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not ok:
+        raise HTTPException(404, "suggestion not found")
+    bots.log("planner", f"master marked suggestion #{pid} as {body.get('status')}", "ok")
+    return {"ok": True}
 
 
 @app.get("/api/ai-pool")
@@ -406,8 +443,8 @@ def live_prices():
     return {"source": "Trade Cast (live feed)", "updated_at": newest, "prices": rows}
 
 
-TASK_KINDS = {"scout": {"scout"}, "reader": {"read"}, "editor": {"digest"},
-              "tradecast": {"start", "balance", "order", "log", "logout", "live"}, "market": {"refresh"},
+TASK_KINDS = {"scout": {"scout"}, "reader": {"read"}, "editor": {"digest"}, "planner": {"plan"}, "supervisor": {"check"},
+              "tradecast": {"start", "balance", "order", "log", "logout", "live", "report"}, "market": {"refresh"},
               "ai": {"warm"}, "report": {"run"}}
 
 
@@ -494,8 +531,36 @@ def stock_review(sym: str, fresh: bool = False):
     if not q.get("price"):
         q["price"] = float(h["close"].iloc[-1])
     sig = analyse(sym, h[["close", "volume"]], q, load_cfg())
-    return clean(review(sig, q, h[["close", "volume"]], load_cfg(), use_cache=not fresh)
-                 or {"verdict": "?", "summary": "No AI key set (GROQ_API_KEY / GEMINI_API_KEY)"})
+    out = dict(review(sig, q, h[["close", "volume"]], load_cfg(), use_cache=not fresh)
+               or {"verdict": "?", "summary": "No AI key set (GROQ_API_KEY / GEMINI_API_KEY)"})
+    try:                                        # YouTube talk about this stock, weighted by channel credibility (shown separately)
+        from psx_bot.research import buzz
+        out["youtube_buzz"] = buzz(sym)
+    except Exception:
+        out["youtube_buzz"] = None
+    return clean(out)
+
+
+@app.get("/api/stock/{sym}/owner")
+def owner_view(sym: str):
+    """Owner's view (Abdul Rehman Najam style) from the company's annual report - every number checked on its page."""
+    from psx_bot import owner
+    v = owner.view(sym)
+    if v.get("status") == "ready":
+        try:                                    # bear / base / bull forward EPS -> value range and the ARN-style call
+            a = stock_analysis(sym)
+            v["scenarios"] = owner.scenarios(v["metrics"], a.get("financials"), a.get("price"),
+                                             (a.get("sector_info") or {}).get("median_pe"))
+        except Exception as e:
+            v["scenarios"] = {"ok": False, "why": f"Couldn't project: {e}"}
+    return clean(v)
+
+
+@app.post("/api/stock/{sym}/owner")
+def owner_build(sym: str):
+    """Read the latest annual report now (about 1-2 minutes, analysis key)."""
+    from psx_bot import owner
+    return clean(owner.start(sym))
 
 
 # ------------------------------------------------------------------ track record

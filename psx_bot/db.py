@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 
 DB = Path(__file__).resolve().parent.parent / "psx.db"
-_lock = threading.Lock()
+_lock = threading.RLock()   # re-entrant: a bot that already holds it can log without freezing every bot
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prices (

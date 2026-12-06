@@ -6,6 +6,7 @@ import { Button, Card, ErrorBox, Loading, Pill } from "../components/ui";
 import { useToast } from "../components/premium";
 import { LiveFeed, PriceSources, SessionCard } from "../components/LiveFeed";
 import { KeyRack } from "../components/KeyRack";
+import { OrdersAndReport } from "../components/Safety";
 
 const ICONS: Record<string, any> = { tradecast: Bot, market: LineChart, ai: Brain, report: ClipboardList };
 const STATE: Record<string, string> = { idle: "bg-up", working: "bg-accent animate-pulse", error: "bg-down", starting: "bg-muted" };
@@ -22,7 +23,7 @@ export default function Bots(_: any) {
   if (q.error) return <ErrorBox error={q.error} />;
   const { tasks, session } = q.data;
   const bots = q.data.bots.filter((b: any) => (b.team || "trading") === "trading");
-  const events = (q.data.events || []).filter((e: any) => !["scout", "reader", "editor"].includes(e.bot));
+  const events = (q.data.events || []).filter((e: any) => !["scout", "reader", "editor", "planner"].includes(e.bot));
   return (
     <>
       <div className="stagger grid gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -69,6 +70,8 @@ export default function Bots(_: any) {
           <p className="mt-3 text-xs text-muted">These bots also run by themselves: market data every 15 min (market hours), AI every 4 h, report at the auto-update time. They work at the same time; only the Trade Cast bot is one-at-a-time because there is one Trade Cast window.</p>
         </Card>
       </div>
+
+      <OrdersAndReport orders={q.data.orders || []} reports={q.data.reports || []} />
 
       <KeyRack compact />
 

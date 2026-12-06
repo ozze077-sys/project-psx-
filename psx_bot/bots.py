@@ -75,6 +75,42 @@ def live(max_age_s=None):
     return out
 
 
+ORDERS_SQL = ("CREATE TABLE IF NOT EXISTS bot_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, sent_at TEXT, side TEXT, "
+              "symbol TEXT, qty INTEGER, price REAL, status TEXT, detail TEXT, alerted INTEGER DEFAULT 0, updated_at TEXT)")
+REPORTS_SQL = "CREATE TABLE IF NOT EXISTS session_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, created_at TEXT, kind TEXT, data TEXT)"
+OPEN_STATES = ("QUEUED", "NOT CONFIRMED", "CHECK TRADE CAST")
+
+
+def record_order(side, symbol, qty, price, sent_at, status, detail):
+    with db._lock, _con() as con:
+        con.execute(ORDERS_SQL)
+        return con.execute("INSERT INTO bot_orders (day, sent_at, side, symbol, qty, price, status, detail, updated_at) "
+                           "VALUES (?,?,?,?,?,?,?,?,?)", (str(dt.date.today()), sent_at, side, symbol, qty, price,
+                                                          status, str(detail)[:1500], _now())).lastrowid
+
+
+def orders_today(day=None):
+    with _con() as con:
+        con.execute(ORDERS_SQL)
+        rows = con.execute("SELECT id, day, sent_at, side, symbol, qty, price, status, detail, alerted, updated_at FROM bot_orders "
+                           "WHERE day=? ORDER BY id DESC", (day or str(dt.date.today()),)).fetchall()
+    keys = ["id", "day", "sent_at", "side", "symbol", "qty", "price", "status", "detail", "alerted", "updated_at"]
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def _update_order(oid, **kw):
+    sets = ", ".join(f"{k}=?" for k in kw)
+    with db._lock, _con() as con:
+        con.execute(f"UPDATE bot_orders SET {sets}, updated_at=? WHERE id=?", (*kw.values(), _now(), oid))
+
+
+def session_reports(limit=5):
+    with _con() as con:
+        con.execute(REPORTS_SQL)
+        rows = con.execute("SELECT id, day, created_at, kind, data FROM session_reports ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [{"id": r[0], "day": r[1], "created_at": r[2], "kind": r[3], **json.loads(r[4])} for r in rows]
+
+
 def add_task(bot, kind, payload=None):
     with _con() as con:
         cur = con.execute("INSERT INTO tasks (bot, kind, payload, status, created_at) VALUES (?,?,?,?,?)",
@@ -213,6 +249,7 @@ class TradeCastBot(Bot):
     def __init__(self):
         super().__init__()
         self.session = None
+        self._last_state = None
 
     def on_timeout(self):
         self.session = None          # rebuild the window map on the next task
@@ -221,16 +258,95 @@ class TradeCastBot(Bot):
     def interval(self):
         from .market_hours import session
         st = session()["state"]
-        return 60 if st in ("open", "pre-open", "post-close") else None   # live prices only while PSX trades
+        if st in ("open", "pre-open", "post-close") or self._last_state == "open":   # + one tick after OPEN ends
+            return 60
+        return None
 
     def auto(self):
-        if not self._running():
+        from .market_hours import session
+        st = session()["state"]
+        out = []
+        if self._last_state == "open" and st != "open":             # OPEN just ended (Friday break or close)
+            out.append(self._session_report(final=(st != "midday")))
+        self._last_state = st
+        running = self._running()
+        if running:
+            prices = self._session().live_prices()
+            if prices:
+                save_live(prices)
+                out.append(f"live prices updated from Trade Cast: {len(prices)} stocks")
+            w = self._watch_orders()
+            if w:
+                out.append(w)
+        return " | ".join(out) or None
+
+    # ---- after an order: watch it until Trade Cast says filled / rejected; alert if it sits in the queue
+    PENDING_ALERT_MIN = 5
+
+    def _watch_orders(self):
+        from .tradecast import classify_order_lines
+        opened = [o for o in orders_today() if o["status"].startswith(OPEN_STATES)]
+        if not opened:
             return None
-        prices = self._session().live_prices()
-        if prices:
-            save_live(prices)
-            return f"live prices updated from Trade Cast: {len(prices)} stocks"
-        return None
+        s, notes = self._session(), []
+        for o in opened:
+            lines = s.log_tail(80, o["sent_at"])
+            status, mine = classify_order_lines(lines, o["symbol"], o["qty"], o["side"])
+            if status in ("FILLED", "REJECTED"):
+                _update_order(o["id"], status=status, detail=" || ".join(mine[-4:]))
+                log(self.name_, f"order #{o['id']} {o['side']} {o['qty']} {o['symbol']} @ {o['price']}: {status} (Trade Cast log)",
+                    "ok" if status == "FILLED" else "error")
+                notes.append(f"order #{o['id']} {status}")
+                continue
+            sent = dt.datetime.combine(dt.date.today(), dt.time.fromisoformat(o["sent_at"]))
+            mins = (dt.datetime.now() - sent).total_seconds() / 60
+            if mins >= self.PENDING_ALERT_MIN and not o["alerted"]:
+                _update_order(o["id"], alerted=1)
+                log(self.name_, f"ALERT: order #{o['id']} {o['side']} {o['qty']} {o['symbol']} @ {o['price']} is still pending after "
+                                f"{mins:.0f} min - nobody has matched your price. It expires by itself when the session ends. "
+                                "To cancel now: Trade Cast > Order > Outstanding Log (the bot does not cancel by itself).", "error")
+                notes.append(f"order #{o['id']} pending {mins:.0f} min - alert sent")
+        return "; ".join(notes) or None
+
+    # ---- end of session: what happened today, saved as a report for the dashboard
+    def _session_report(self, final=True):
+        from .config import load_cfg
+        orders = orders_today()
+        for o in orders:
+            if final and o["status"].startswith(OPEN_STATES):
+                _update_order(o["id"], status="EXPIRED (session ended, not filled)")
+                o["status"] = "EXPIRED (session ended, not filled)"
+        bal = None
+        if self._running():
+            try:
+                ok, msg = self._balance()
+                bal = msg if ok else None
+            except Exception as e:
+                bal = None
+                log(self.name_, f"session report: could not read balance ({e})", "error")
+        prices = {r["symbol"]: r for r in live()}
+        holds, worth, day_pl = [], 0.0, 0.0
+        for sym, pos in ((load_cfg().get("positions") or {}).items()):
+            q = (pos or {}).get("qty") or 0
+            lp = prices.get(sym, {})
+            if q and lp.get("price"):
+                v = q * lp["price"]
+                worth += v
+                day_pl += q * (lp.get("change") or 0)
+                holds.append({"symbol": sym, "qty": q, "price": lp["price"], "change": lp.get("change"), "value": round(v, 2)})
+        filled = [o for o in orders if o["status"] == "FILLED"]
+        expired = [o for o in orders if o["status"].startswith("EXPIRED")]
+        data = {"final": final, "balance": bal, "orders": orders, "filled": len(filled), "expired": len(expired),
+                "holdings": sorted(holds, key=lambda h: -h["value"]), "holdings_value": round(worth, 2), "day_change": round(day_pl, 2),
+                "summary": (f"{'Market closed' if final else 'Morning session ended'}: {len(orders)} bot order(s) today - "
+                            f"{len(filled)} filled, {len(expired)} expired. Holdings with live prices worth about Rs {worth:,.0f} "
+                            f"({'+' if day_pl >= 0 else ''}{day_pl:,.0f} today)." + (f" Balance: {bal}" if bal else " (Trade Cast closed - balance not read)"))}
+        with db._lock, _con() as con:
+            con.execute(REPORTS_SQL)
+            con.execute("INSERT INTO session_reports (day, created_at, kind, data) VALUES (?,?,?,?)",
+                        (str(dt.date.today()), _now(), "close" if final else "midday", json.dumps(data, default=str)))
+        log(self.name_, "session report: " + data["summary"], "ok")
+        return "session report written"
 
     def _session(self, fresh=False):
         from .tradecast import TradeCastSession
@@ -270,6 +386,8 @@ class TradeCastBot(Bot):
             return self._order(p)
         if kind == "logout":
             return self._logout()
+        if kind == "report":
+            return True, self._session_report(final=bool(p.get("final", False)))
         return False, f"unknown task '{kind}'"
 
     def _order(self, p):
@@ -296,11 +414,17 @@ class TradeCastBot(Bot):
                 log(self.name_, f"today's price band for {sym}: Rs {lo} - {hi}")
                 if not lo <= price <= hi:
                     return False, f"Not sending: Rs {price} is outside today's allowed band Rs {lo} - {hi} (PSX would reject it)."
+        sent_at = dt.datetime.now().strftime("%H:%M:%S")
         try:
             ok, msg = tc.prepare_order(side, sym, qty, price, send=bool(p.get("send", False)), session=self._session())
         except Exception:
             self.session = None          # window layout may have changed - rebuild next time
             ok, msg = tc.prepare_order(side, sym, qty, price, send=bool(p.get("send", False)), session=self._session(True))
+        if p.get("send") and not str(msg).startswith("NOT SENT"):   # it reached Send Order: keep watching it
+            status = str(msg).split(".")[0].split(" (")[0]
+            oid = record_order(side, sym, qty, price, sent_at, status, msg)
+            if status.startswith(OPEN_STATES):
+                log(self.name_, f"order #{oid} is {status} - I will watch it every minute and alert you after {self.PENDING_ALERT_MIN} min")
         if not p.get("send"):        # test fill: close the filled window so nothing is left lying around
             import ctypes
             for h, _ in tc._order_windows(self._session().jab):
@@ -552,6 +676,99 @@ class EditorBot(Bot):
                       f"{len(d['rnd']['learnings'])} learnings, {len(d['rnd']['ideas_to_test'])} ideas to test")
 
 
+class PlannerBot(Bot):
+    name_, title, team = "planner", "Planner bot", "research"
+    job = "Turns R&D learnings into a plan: which bot / task should change - waits for the master's approval"
+    idle_every = 3600
+    first_delay = 1200
+
+    def auto(self):
+        from . import planner
+        return self.handle("plan", {})[1] if planner.needs_plan() else None
+
+    def handle(self, kind, p):
+        from . import planner
+        r = planner.make_plan(log=lambda m: log(self.name_, m))
+        if not r:
+            return False, "no R&D learnings to plan from yet (or AI busy)"
+        return True, f"{r['added']} new suggestion(s) waiting for approval" + (f", {r['blocked']} unsafe ones dropped" if r["blocked"] else "")
+
+
+class SupervisorBot(Bot):
+    name_, title, team = "supervisor", "Supervisor bot", "research"
+    job = "Watches every bot: re-checks research notes against the real transcript with the smart model, flags failures"
+    idle_every = 180
+    first_delay = 240
+    QA_PER_RUN = 2
+
+    def __init__(self):
+        super().__init__()
+        self._seen = set()          # alerts already raised today
+
+    def auto(self):
+        out = []
+        h = self._health()
+        if h:
+            out.append(h)
+        r = self._check(self.QA_PER_RUN)
+        if r:
+            out.append(r)
+        return " | ".join(out) or None
+
+    def handle(self, kind, p):
+        return True, (self._check(int(p.get("n", 3))) or "nothing waiting to be checked")
+
+    def _check(self, n):
+        from . import research
+        done = []
+        for v in research.needs_review(n):
+            log(self.name_, f"checking notes of: {v['title'][:70]} ({v['channel']})")
+            r = research.review_note(v, log=lambda m: log(self.name_, m))
+            if not r:
+                continue
+            parts = [f"score {r['score']}/100"]
+            if r["fixes"]:
+                parts.append("fixed " + ", ".join(r["fixes"]))
+            if r["removed"]:
+                parts.append("switched off (not in video) " + ", ".join(map(str, r["removed"])))
+            if r["added"]:
+                parts.append("added missed " + ", ".join(r["added"]))
+            if r["numbers"]:
+                parts.append(f"{r['numbers']} number(s) flagged")
+            bad = r["fixes"] or r["removed"] or (r["score"] or 100) < 70
+            log(self.name_, f"checked with {r['model']}: " + "; ".join(parts), "error" if bad else "ok")
+            done.append(v["id"])
+        return f"checked {len(done)} note(s)" if done else None
+
+    def _health(self):
+        """Rule-based watch over all bots - no AI needed: stuck/erroring bots, failed tasks, repeated read failures."""
+        today = str(dt.date.today())
+        if not any(k.startswith(today) for k in self._seen):
+            self._seen = set()
+        alerts = []
+        for b in STATUS.values():
+            if b.get("state") == "error":
+                alerts.append((f"{today}:state:{b['name']}:{b.get('last_result')}", f"{b['title']} is in ERROR: {str(b.get('last_result'))[:160]}"))
+        since = (dt.datetime.now() - dt.timedelta(minutes=30)).isoformat(timespec="seconds")
+        with _con() as con:
+            for tid, bot, kind, res in con.execute("SELECT id, bot, kind, result FROM tasks WHERE status='failed' AND finished_at >= ?", (since,)):
+                alerts.append((f"{today}:task:{tid}", f"task #{tid} ({bot}/{kind}) failed: {str(res)[:160]}"))
+            con.execute(EVENTS_SQL)
+            errs = con.execute("SELECT bot, COUNT(*) FROM events WHERE level='error' AND ts >= ? AND bot != 'supervisor' GROUP BY bot",
+                               ((dt.datetime.now() - dt.timedelta(minutes=15)).isoformat(timespec="seconds"),)).fetchall()
+            for bot, n in errs:
+                if n >= 3:
+                    alerts.append((f"{today}:burst:{bot}:{dt.datetime.now():%H}", f"{bot} bot reported {n} errors in the last 15 min - please look"))
+            failed = con.execute("SELECT COUNT(*) FROM research_videos WHERE status='ai-failed' AND found_at >= ?", (today,)).fetchone()[0]
+            if failed >= 3:
+                alerts.append((f"{today}:aifailed:{failed // 3}", f"{failed} videos could not be read by AI today (keys busy or limit) - they will be retried"))
+        new = [(k, m) for k, m in alerts if k not in self._seen]
+        for k, m in new:
+            self._seen.add(k)
+            log(self.name_, "ALERT: " + m, "error")
+        return f"{len(new)} new alert(s)" if new else None
+
+
 def start_all():
     global _started
     if _started:
@@ -561,5 +778,5 @@ def start_all():
         n = con.execute("UPDATE tasks SET status='failed', result='Server restarted while this task was running', "
                         "finished_at=? WHERE status='running'", (_now(),)).rowcount
     log("system", "bots starting" + (f" - cleaned up {n} unfinished task(s)" if n else ""))
-    for B in (TradeCastBot, MarketBot, AIBot, ReportBot, ScoutBot, ReaderBot, EditorBot):
+    for B in (TradeCastBot, MarketBot, AIBot, ReportBot, ScoutBot, ReaderBot, EditorBot, PlannerBot, SupervisorBot):
         B().start()

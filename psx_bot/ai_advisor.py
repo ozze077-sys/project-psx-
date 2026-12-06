@@ -78,44 +78,41 @@ def _groq(prompt):
 def _gemini_keys():
     """Gemini key 1, then key 2 (GEMINI_API_KEY_2) - key 2 takes over when key 1 hits its quota."""
     from .ai_pool import _key
-    return [k for k in (_key("gemini"), _key("gemini2")) if k]
+    return [k for k in (_key("gemini"), _key("gemini4")) if k]
 
 
 def _gemini(prompt, cfg):
-    keys = _gemini_keys()
+    from .ai_pool import _key
+    named = [(pid, _key(pid)) for pid in ("gemini", "gemini4")]   # ANALYSIS team keys only (2 + 3 belong to the bots)
+    named = [(pid, k) for pid, k in named if k]
+    keys = [k for _, k in named]
     ai = cfg.get("ai") or {}
     if not keys or not ai.get("enabled", True):
         return None
     t = time.time()
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
-    models = [ai.get("model", "gemini-flash-lite-latest"), ai.get("fallback_model", "gemini-flash-latest")]
+    # smarter model first; if it is busy or out of quota -> the lighter model -> then key 4
+    models = [ai.get("model", "gemini-flash-latest"), ai.get("fallback_model", "gemini-flash-lite-latest")]
+    from .ai_pool import record
     for n, key in enumerate(keys, 1):
-        quota_hit = False
-        for attempt in range(4):
-            model = models[min(attempt // 2, 1)]
-            try:
-                r = requests.post(GEMINI_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=120)
-                from .ai_pool import record
-                record("gemini" if n == 1 else "gemini2", model, r)
-                if r.status_code == 429:                   # this key's quota is used up -> try the next key
-                    quota_hit = True
-                    if attempt >= 1:
+        for model in models:
+            for attempt in range(2):
+                try:
+                    r = requests.post(GEMINI_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=120)
+                    record(named[n - 1][0], model, r)
+                    if r.status_code == 429:               # this model's quota on this key is used up -> next model / key
                         break
-                    time.sleep(2)
-                    continue
-                if r.status_code in (500, 503):
-                    time.sleep(2 * (attempt + 1))
-                    continue
-                r.raise_for_status()
-                d = _parse(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                if d:
-                    d.update(model=f"Gemini {model}" + (f" (key {n})" if n > 1 else ""), seconds=round(time.time() - t, 1))
-                    return d
-            except Exception:
-                break
-        if not quota_hit and n == 1:
-            continue                                       # other error on key 1 - still worth trying key 2
+                    if r.status_code in (500, 503):
+                        time.sleep(2 * (attempt + 1))
+                        continue
+                    r.raise_for_status()
+                    d = _parse(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    if d:
+                        d.update(model=f"Gemini {model}" + (f" (key {named[n - 1][0][-1]})" if n > 1 else ""), seconds=round(time.time() - t, 1))
+                        return d
+                except Exception:
+                    break
     return {"verdict": "?", "confidence": 0, "summary": "Gemini unavailable", "risks": [], "model": "Gemini"}
 
 

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Brain, Building2, Coins, Landmark, LineChart, Scale, ShieldAlert, Sparkles, Target, UserCheck } from "lucide-react";
 import { api, fmt, pct, post, tone } from "../api";
+import { OwnerView } from "../components/OwnerView";
 import { Term } from "../components/Term";
 import { Badge, Card, ErrorBox, Loading, Spinner } from "../components/ui";
 
@@ -16,6 +17,7 @@ export default function DeepAnalysis({ sym }: { sym: string }) {
   return (
     <>
       <AIAnalyst sym={sym} />
+      <OwnerView sym={sym} />
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Valuation a={a} T={T} />

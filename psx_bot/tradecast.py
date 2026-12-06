@@ -571,6 +571,64 @@ class TradeCastSession:
         return "NOT CONFIRMED - nothing in Trade Cast's log", seen
 
 
+def classify_order_lines(lines, symbol, qty, side):
+    """What Trade Cast's log says about one order: FILLED / REJECTED / QUEUED / NOT CONFIRMED."""
+    sym = symbol.upper()
+    want, verb = f"{int(qty):02d} {sym}", ("Bought" if side.upper() == "BUY" else "Sold")
+    mine = [l for l in lines if sym in l.upper()]
+    if any(verb in l and want in l for l in mine):
+        return "FILLED", mine
+    if any(k in l.lower() for l in mine for k in ("reject", "error", "insufficient", "invalid")):
+        return "REJECTED", mine
+    if any("Queued" in l and want in l for l in mine):
+        return "QUEUED", mine
+    return "NOT CONFIRMED", mine
+
+
+ACCOUNT_FIELDS = ["Buying Power", "Sell Limit", "Holding", "Pending Buy", "Pending Sell"]
+
+
+def _num(x):
+    try:
+        return float(str(x).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def account_numbers(info):
+    """Read Buying Power / Sell Limit / Holding / Pending Buy / Pending Sell shown in the Buy/Sell window."""
+    out = {}
+    for label in ACCOUNT_FIELDS:
+        try:
+            out[label] = _num(_text(_field_under(info, label)))
+        except Exception:
+            out[label] = None
+    return out
+
+
+def account_check(side, symbol, qty, price, acct):
+    """Return a reason to block the order, or None if Trade Cast's own numbers allow it."""
+    from .costs import order_costs
+    if side == "SELL":
+        can = acct.get("Sell Limit")
+        if can is None and acct.get("Holding") is not None:
+            can = acct["Holding"] - (acct.get("Pending Sell") or 0)
+        if can is None:
+            return f"could not read how many {symbol} shares you can sell - blocked to be safe"
+        if qty > can:
+            return (f"you can sell only {can:g} {symbol} right now (holding {acct.get('Holding')}, pending sell "
+                    f"{acct.get('Pending Sell')}) but the order is for {qty} - blocked")
+    else:
+        bp = acct.get("Buying Power")
+        need = order_costs("BUY", qty, price)
+        if bp is None:
+            return "could not read Buying Power - blocked to be safe"
+        if need["total"] > bp:
+            return (f"not enough money: this buy needs about Rs {need['total']:,.2f} (shares Rs {need['value']:,.2f} + "
+                    f"charges Rs {need['charges']:,.2f}) but Buying Power is Rs {bp:,.2f} - blocked")
+    return None
+
+
 def prepare_order(side, symbol, qty, price, send=False, jab=None, session=None):
     """Open Trade Cast's Buy/Sell window and fill scrip, volume and limit price.
 
@@ -664,8 +722,22 @@ def prepare_order(side, symbol, qty, price, send=False, jab=None, session=None):
     summary = f"{side} {qty} {symbol} @ {price} | window: '{title}' | real volume={got_qty} price={got_px}"
     LOG(f"filled form: real volume={got_qty}, price={got_px}")
 
+    # 2b. Account checks from Trade Cast's OWN numbers in this window (Planner suggestions approved by the master):
+    #     SELL -> 'Sell Limit' (shares you can sell now: owned, settled, not already pending) must cover the qty.
+    #     BUY  -> 'Buying Power' must cover value + commission + sales tax + CVT + fees.
+    acct = account_numbers(info)
+    LOG("account in order window: " + ", ".join(f"{k}={v}" for k, v in acct.items()))
+    block = account_check(side, symbol, qty, price, acct)
+    if block:
+        LOG(block)
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        return False, ("TEST MODE - " if not send else "NOT SENT - ") + block + " | " + summary
+    from .costs import order_costs
+    c = order_costs(side, qty, price)
+    summary += f" | est. charges Rs {c['charges']:,.2f} -> {'total' if side == 'BUY' else 'net'} Rs {c['total']:,.2f}"
+
     if not send:
-        return True, "TEST MODE - filled, NOT sent (no PIN, Send not clicked). " + summary
+        return True, "TEST MODE - filled, checks passed, NOT sent (no PIN, Send not clicked). " + summary
 
     # 3. Live: final checks on the REAL values (spinner model, window title), then PIN + Send Order.
     #    (01-Dec: the old check read the displayed text and passed, but Trade Cast sent volume 1.)

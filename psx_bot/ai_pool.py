@@ -30,22 +30,34 @@ PROVIDERS = {
     "github":     {"name": "GitHub Models", "env": "GITHUB_MODELS_TOKEN", "base": "https://models.github.ai/inference",
                    "signup": "https://github.com/settings/tokens", "note": "token needs 'models:read'; may be retired"},
     "gemini":     {"name": "Google Gemini", "env": "GEMINI_API_KEY", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
-                   "signup": "https://aistudio.google.com/apikey", "note": "kept for the analysis side"},
+                   "signup": "https://aistudio.google.com/apikey", "note": "analysis team - main key (smart model)"},
     "gemini2":    {"name": "Google Gemini (key 2)", "env": "GEMINI_API_KEY_2", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
-                   "signup": "https://aistudio.google.com/apikey", "note": "second Gemini key - takes over when key 1 hits its limit"},
+                   "signup": "https://aistudio.google.com/apikey", "note": "bots team - research reads trusted videos (after key 3)"},
+    "gemini3":    {"name": "Google Gemini (key 3)", "env": "GEMINI_API_KEY_3", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+                   "signup": "https://aistudio.google.com/apikey", "note": "bots team - research reads trusted videos with it first"},
+    "gemini4":    {"name": "Google Gemini (key 4)", "env": "GEMINI_API_KEY_4", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+                   "signup": "https://aistudio.google.com/apikey", "note": "analysis team - backup for key 1 (smart model)"},
+    "gemini5":    {"name": "Google Gemini (key 5)", "env": "GEMINI_API_KEY_5", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+                   "signup": "https://aistudio.google.com/apikey", "note": "supervisor - smart model re-checks the bots' work"},
 }
 
 ROLES = {   # order = preference. Research never touches Gemini (kept for analysis).
     "read":     ["groq", "cerebras", "sambanova", "openrouter", "mistral", "github"],
     "write":    ["groq", "cerebras", "sambanova", "openrouter", "mistral", "github"],
-    "analysis": ["gemini", "gemini2", "groq", "cerebras", "sambanova", "openrouter", "mistral", "github"],
+    "analysis": ["gemini", "gemini4", "groq", "cerebras", "sambanova", "openrouter", "mistral", "github"],
+    # trusted-channel videos: Gemini KEY 2 only, reading the WHOLE transcript (key 1 stays for analysis).
+    # Bots get the lighter flash-lite; the smarter gemini-flash is kept for analysis (master's choice, 06-Dec).
+    "qa":       ["gemini5"],                   # SUPERVISOR: smart model + WHOLE transcript only (a trimmed check gives false alarms)
+    "deep_read": ["gemini3", "gemini2"],     # BOTS team keys only - analysis keys (1 + 4) are never used here
 }
 PREFER = {  # name fragments, best first
     "read":  ["gpt-oss-20b", "llama-3.1-8b", "llama3.1-8b", "qwen-3-32b", "qwen3-32b", "mistral-small", "gemma-3",
               "llama-4-scout", "gpt-4o-mini", "gpt-oss-120b", "llama-3.3-70b", "llama3.3-70b"],
     "write": ["gpt-oss-120b", "llama-3.3-70b", "llama3.3-70b", "qwen-3-235b", "qwen3-235b", "deepseek", "mistral-large",
               "llama-4-maverick", "gpt-4o", "qwen3-32b", "mistral-medium", "gpt-oss-20b"],
-    "analysis": ["gemini-flash-lite", "gemini-flash", "gpt-oss-120b", "llama-3.3-70b", "qwen-3-235b", "mistral-large"],
+    "analysis": ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite", "gpt-oss-120b", "llama-3.3-70b", "qwen-3-235b", "mistral-large"],
+    "deep_read": ["gemini-flash-lite-latest", "gemini-2.5-flash-lite"],
+    "qa": ["gemini-flash-latest", "gemini-2.5-flash", "gpt-oss-120b", "llama-3.3-70b"],
 }
 
 _lock = threading.Lock()
@@ -269,7 +281,10 @@ def record(pid, model, response=None, tokens=None, limited=False):
 
 KNOWN_LIMITS = {   # shown when a provider does not report live limits (approximate free-tier figures)
     "gemini": "Google does not report live limits - free tier is a daily request cap per model; watch the 'limit hits'",
-    "gemini2": "Google does not report live limits - takes over when key 1 hits its cap",
+    "gemini2": "Bots team (flash-lite). Google does not report live limits - watch the 'limit hits'",
+    "gemini3": "Bots team (flash-lite), used first. Google does not report live limits - watch the 'limit hits'",
+    "gemini4": "Analysis team backup (smart flash). Google does not report live limits - watch the 'limit hits'",
+    "gemini5": "Supervisor (smart flash) - re-checks the bots' work. Google does not report live limits",
     "openrouter": "~50 requests/day on :free models (1,000/day after a one-time $10 top-up)",
     "mistral": "free 'Experiment' tier - monthly token allowance",
     "github": "per-model requests/minute and /day (may be retired)",
@@ -342,7 +357,8 @@ def test(pid):
     ids = models(pid, refresh=True)
     if not ids:
         return {"ok": False, "message": "key works? could not list models (wrong key, or service retired)"}
-    model = pick(pid, "analysis" if pid.startswith("gemini") else "read")
+    model = pick(pid, "analysis" if pid in ("gemini", "gemini4") else "deep_read" if pid in ("gemini2", "gemini3")
+                 else "qa" if pid == "gemini5" else "read")
     try:
         r = _call(pid, model, 'Reply with JSON only: {"ok": true}', timeout=60)
         if r.status_code == 503:

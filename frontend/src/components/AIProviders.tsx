@@ -38,7 +38,7 @@ export function AIProviders() {
               <div className="flex-1" />
               {p.has_key && <Pill kind="ok">{p.calls_today} calls today</Pill>}
               {p.paused_min > 0 && <Pill kind="warn">paused {p.paused_min} min (limit)</Pill>}
-              <span className="text-[11px] text-muted">{p.roles.map((r: string) => r === "read" ? "research-read" : r === "write" ? "research-write" : "analysis").join(" · ")}</span>
+              <span className="text-[11px] text-muted">{p.roles.map((r: string) => r === "read" ? "research-read" : r === "write" ? "research-write" : r === "deep_read" ? "trusted videos (flash-lite)" : "analysis").join(" · ")}</span>
             </div>
             {(p.last_model || p.last_error) && <div className="mt-1 text-xs text-muted">{p.last_model && <>model: {p.last_model}</>}{p.last_error && <span className="text-down"> · {p.last_error}</span>}</div>}
             <div className="mt-3 flex flex-wrap items-center gap-2">
