@@ -69,3 +69,8 @@ akd:
     price: "input[name=price]"
     submit_order: "button:has-text('Submit')"
     confirm_order: "button:has-text('Confirm')"   # leave "" if no second confirm dialog
+
+# Live prices in market hours (no API key needed)
+live:
+  tradecast_every_s: 20   # read Trade Cast's real-time watch tables this often (min 10)
+  psx_every_s: 120        # stocks NOT in Trade Cast's watch list: PSX company page this often (min 60)

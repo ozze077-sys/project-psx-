@@ -258,7 +258,10 @@ class TradeCastBot(Bot):
     def interval(self):
         from .market_hours import session
         st = session()["state"]
-        if st in ("open", "pre-open", "post-close") or self._last_state == "open":   # + one tick after OPEN ends
+        if st == "open":                     # live prices from Trade Cast's real-time feed (default every 20 s)
+            from .config import load_cfg
+            return max(10, int((load_cfg().get("live") or {}).get("tradecast_every_s", 20)))
+        if st in ("pre-open", "post-close") or self._last_state == "open":   # + one tick after OPEN ends
             return 60
         return None
 
@@ -274,7 +277,9 @@ class TradeCastBot(Bot):
             prices = self._session().live_prices()
             if prices:
                 save_live(prices)
-                out.append(f"live prices updated from Trade Cast: {len(prices)} stocks")
+                if time.time() - getattr(self, "_live_logged", 0) >= 300:   # tell the feed every 5 min, not every 20 s
+                    self._live_logged = time.time()
+                    out.append(f"live prices updated from Trade Cast: {len(prices)} stocks (every {self.interval() or 60}s)")
             w = self._watch_orders()
             if w:
                 out.append(w)

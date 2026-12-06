@@ -92,17 +92,33 @@ def quote(sym, max_age_min=15, force=False):
 
 
 def _refresher():
-    """Keep watchlist + holdings quotes fresh in SQLite: every 15 min in market hours, else every 2 h."""
+    """Keep watchlist + holdings quotes fresh in SQLite.
+    Market hours: every 2 min (live.psx_every_s) - but stocks Trade Cast already streams live are skipped,
+    and requests are spaced 1 s apart so the public PSX site is not hammered. Outside hours: every 2 h."""
     while True:
+        every = 7200
         try:
             cfg = load_cfg()
             syms = list(dict.fromkeys(list((cfg.get("positions") or {}).keys()) + cfg["watchlist"]))
-            for sym in syms:
-                quote(sym, max_age_min=14)
+            is_open = market_open()
+            if is_open:
+                every = max(60, int((cfg.get("live") or {}).get("psx_every_s", 120)))
+                try:
+                    from psx_bot import bots
+                    streamed = {r["symbol"] for r in bots.live(max_age_s=120)}
+                except Exception:
+                    streamed = set()
+                for sym in syms:
+                    if sym not in streamed:
+                        quote(sym, max_age_min=max(1, every // 60 - 1) if every >= 120 else 0, force=every < 120)
+                        time.sleep(1)
+            else:
+                for sym in syms:
+                    quote(sym, max_age_min=14)
             _watch_cache["t"] = 0  # next watchlist view rebuilds from the fresh quotes
         except Exception as e:
             print("refresher:", e)
-        time.sleep(900 if market_open() else 7200)
+        time.sleep(every)
 
 
 def clean(o):
